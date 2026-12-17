@@ -1,0 +1,10 @@
+# Build context is intentionally restricted to the runtime image inputs.
+**
+!Dockerfile
+!solver/
+!solver/application.py
+!solver/requirements.lock
+!solver/handlers/
+!solver/handlers/**
+!solver/seating/
+!solver/seating/**

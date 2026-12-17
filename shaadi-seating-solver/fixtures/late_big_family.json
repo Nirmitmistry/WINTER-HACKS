@@ -1,0 +1,88 @@
+{
+  "kind": "add_household",
+  "payload": {
+    "household": {
+      "id": "H_LATE_BIG",
+      "name": "Late Verma Extended Family",
+      "guestIds": [
+        "G_BIG_1",
+        "G_BIG_2",
+        "G_BIG_3",
+        "G_BIG_4",
+        "G_BIG_5",
+        "G_BIG_6",
+        "G_BIG_7",
+        "G_BIG_8",
+        "G_BIG_9"
+      ],
+      "side": "groom",
+      "tier": "normal"
+    },
+    "guests": [
+      {
+        "id": "G_BIG_1",
+        "name": "Late Big Guest 1",
+        "householdId": "H_LATE_BIG",
+        "age": 31,
+        "needs": []
+      },
+      {
+        "id": "G_BIG_2",
+        "name": "Late Big Guest 2",
+        "householdId": "H_LATE_BIG",
+        "age": 32,
+        "needs": []
+      },
+      {
+        "id": "G_BIG_3",
+        "name": "Late Big Guest 3",
+        "householdId": "H_LATE_BIG",
+        "age": 33,
+        "needs": []
+      },
+      {
+        "id": "G_BIG_4",
+        "name": "Late Big Guest 4",
+        "householdId": "H_LATE_BIG",
+        "age": 34,
+        "needs": []
+      },
+      {
+        "id": "G_BIG_5",
+        "name": "Late Big Guest 5",
+        "householdId": "H_LATE_BIG",
+        "age": 35,
+        "needs": []
+      },
+      {
+        "id": "G_BIG_6",
+        "name": "Late Big Guest 6",
+        "householdId": "H_LATE_BIG",
+        "age": 36,
+        "needs": []
+      },
+      {
+        "id": "G_BIG_7",
+        "name": "Late Big Guest 7",
+        "householdId": "H_LATE_BIG",
+        "age": 37,
+        "needs": []
+      },
+      {
+        "id": "G_BIG_8",
+        "name": "Late Big Guest 8",
+        "householdId": "H_LATE_BIG",
+        "age": 38,
+        "needs": []
+      },
+      {
+        "id": "G_BIG_9",
+        "name": "Late Big Guest 9",
+        "householdId": "H_LATE_BIG",
+        "age": 39,
+        "needs": []
+      }
+    ]
+  },
+  "receivedAt": "2026-12-17T18:30:00Z"
+}

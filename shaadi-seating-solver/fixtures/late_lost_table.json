@@ -1,0 +1,8 @@
+{
+  "kind": "remove_table",
+  "payload": {
+    "tableId": "T12",
+    "reason": "Heater failed; table out of service"
+  },
+  "receivedAt": "2026-12-17T19:30:00Z"
+}

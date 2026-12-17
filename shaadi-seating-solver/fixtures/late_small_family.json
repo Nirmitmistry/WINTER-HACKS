@@ -1,0 +1,42 @@
+{
+  "kind": "add_household",
+  "payload": {
+    "household": {
+      "id": "H_LATE_SMALL",
+      "name": "Late Joshi Family",
+      "guestIds": [
+        "G_LATE_1",
+        "G_LATE_2",
+        "G_LATE_3"
+      ],
+      "side": "bride",
+      "tier": "normal"
+    },
+    "guests": [
+      {
+        "id": "G_LATE_1",
+        "name": "Late Guest 1",
+        "householdId": "H_LATE_SMALL",
+        "age": 38,
+        "needs": []
+      },
+      {
+        "id": "G_LATE_2",
+        "name": "Late Guest 2",
+        "householdId": "H_LATE_SMALL",
+        "age": 36,
+        "needs": []
+      },
+      {
+        "id": "G_LATE_3",
+        "name": "Late Guest 3",
+        "householdId": "H_LATE_SMALL",
+        "age": 9,
+        "needs": [
+          "child"
+        ]
+      }
+    ]
+  },
+  "receivedAt": "2026-12-17T18:00:00Z"
+}

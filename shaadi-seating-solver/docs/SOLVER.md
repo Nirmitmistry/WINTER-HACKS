@@ -136,7 +136,7 @@ Run a short feasibility-only solve with each rule group relaxed one at a time (d
 
 ## 5. Explainability
 
-`explain(h)` returns the chosen table, its warmth rank among eligible tables, and for the top 3 better tables the first blocking reason from `why_not` (capacity, draught, separation from X, accessibility, pinned). The UI shows this in a popover. This is the main trust feature in the demo.
+`explain(h)` returns the chosen table and its warmth rank among warmer tables that are statically eligible and have room under the current assignments. `whyNotBetter` lists up to 3 warmer theoretical candidates that are blocked by eligibility rules or current occupancy, with the first blocking reason from `why_not` (capacity, draught, separation from X, accessibility, pinned). This keeps full tables out of the available-table rank while still explaining why a warmer option was not chosen. The UI shows this in a popover. This is the main trust feature in the demo.
 
 ## 6. Heuristic engine (fallback)
 

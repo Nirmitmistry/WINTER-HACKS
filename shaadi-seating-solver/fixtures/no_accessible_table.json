@@ -1,0 +1,142 @@
+{
+  "version": 1,
+  "seed": 42,
+  "hall": {
+    "sources": []
+  },
+  "tables": [
+    {
+      "id": "T01",
+      "label": "T01",
+      "pos": {
+        "x": 2.0,
+        "y": 3.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 50,
+      "draught": 0.0
+    },
+    {
+      "id": "T02",
+      "label": "T02",
+      "pos": {
+        "x": 6.0,
+        "y": 3.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 50,
+      "draught": 0.0
+    },
+    {
+      "id": "T03",
+      "label": "T03",
+      "pos": {
+        "x": 10.0,
+        "y": 3.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 50,
+      "draught": 0.0
+    },
+    {
+      "id": "T04",
+      "label": "T04",
+      "pos": {
+        "x": 14.0,
+        "y": 3.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 50,
+      "draught": 0.0
+    }
+  ],
+  "households": [
+    {
+      "id": "H001",
+      "name": "Asha Elders",
+      "guestIds": [
+        "G001",
+        "G002"
+      ],
+      "side": "bride",
+      "tier": "critical",
+      "splittable": false,
+      "size": 2,
+      "seatCost": 3
+    },
+    {
+      "id": "H002",
+      "name": "Vikram",
+      "guestIds": [
+        "G003"
+      ],
+      "side": "groom",
+      "tier": "normal",
+      "splittable": false,
+      "size": 1,
+      "seatCost": 1
+    }
+  ],
+  "rules": [],
+  "weights": {
+    "tier": {
+      "critical": 3,
+      "high": 2,
+      "normal": 1
+    },
+    "fairNormal": 50,
+    "fairCritical": 200,
+    "affinity": 10,
+    "slack": 5,
+    "move": 100
+  },
+  "options": {
+    "timeLimitSec": 20.0,
+    "workers": 2,
+    "variants": [
+      "balanced",
+      "warmth_first",
+      "affinity_first"
+    ],
+    "draughtThreshold": 0.3,
+    "wheelchairSeatCost": 2
+  },
+  "guests": [
+    {
+      "id": "G001",
+      "name": "Asha Grandmother",
+      "householdId": "H001",
+      "needs": [
+        "wheelchair",
+        "draught_sensitive"
+      ],
+      "age": 79
+    },
+    {
+      "id": "G002",
+      "name": "Rohan",
+      "householdId": "H001",
+      "needs": [],
+      "age": 48
+    },
+    {
+      "id": "G003",
+      "name": "Vikram",
+      "householdId": "H002",
+      "needs": [],
+      "age": 35
+    }
+  ]
+}

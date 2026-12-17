@@ -1,0 +1,8 @@
+{
+  "kind": "cancel",
+  "payload": {
+    "householdId": "H050",
+    "reason": "Flight cancelled"
+  },
+  "receivedAt": "2026-12-17T19:00:00Z"
+}

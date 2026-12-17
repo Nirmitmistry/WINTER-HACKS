@@ -1,0 +1,11 @@
+# Runtime dependency lock for CPython 3.12, AWS Lambda Python 3.12, linux/arm64.
+# Update this complete dependency set together with solver/requirements.txt.
+absl-py==2.5.1
+immutabledict==4.3.1
+numpy==2.5.5
+ortools==9.15.6755
+pandas==3.1.2
+protobuf==6.33.6
+python-dateutil==4.0.0
+typing-extensions==4.16.0
+tzdata==2026.6

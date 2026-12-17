@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "seed": 42,
+  "hall": {
+    "sources": []
+  },
+  "tables": [
+    {
+      "id": "T01",
+      "label": "T01",
+      "pos": {
+        "x": 2.0,
+        "y": 2.0
+      },
+      "capacity": 10
+    },
+    {
+      "id": "T02",
+      "label": "T02",
+      "pos": {
+        "x": 8.0,
+        "y": 2.0
+      },
+      "capacity": 10
+    }
+  ],
+  "guests": [
+    {
+      "id": "G001",
+      "name": "Raju Uncle",
+      "householdId": "H001",
+      "age": 56,
+      "needs": []
+    },
+    {
+      "id": "G002",
+      "name": "Suresh Uncle",
+      "householdId": "H001",
+      "age": 59,
+      "needs": []
+    },
+    {
+      "id": "G003",
+      "name": "Nisha",
+      "householdId": "H002",
+      "age": 31,
+      "needs": []
+    }
+  ],
+  "households": [
+    {
+      "id": "H001",
+      "name": "Joint Uncle Household",
+      "guestIds": [
+        "G001",
+        "G002"
+      ],
+      "side": "bride",
+      "tier": "normal"
+    },
+    {
+      "id": "H002",
+      "name": "Nisha Family",
+      "guestIds": [
+        "G003"
+      ],
+      "side": "groom",
+      "tier": "normal"
+    }
+  ],
+  "rules": [
+    {
+      "id": "R_CONFLICT",
+      "kind": "separate",
+      "a": "G001",
+      "b": "G002",
+      "minDistance": 4.0
+    }
+  ]
+}

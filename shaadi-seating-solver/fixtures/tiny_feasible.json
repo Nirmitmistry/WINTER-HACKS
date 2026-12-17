@@ -1,0 +1,262 @@
+{
+  "version": 1,
+  "seed": 42,
+  "hall": {
+    "sources": [
+      {
+        "id": "S_HEAT",
+        "kind": "heater",
+        "pos": {
+          "x": 2.0,
+          "y": 2.0
+        },
+        "strength": 0.9,
+        "radius": 5.0
+      },
+      {
+        "id": "S_DOOR",
+        "kind": "door",
+        "pos": {
+          "x": 14.0,
+          "y": 2.0
+        },
+        "strength": 0.9,
+        "radius": 4.0
+      }
+    ]
+  },
+  "tables": [
+    {
+      "id": "T1",
+      "label": "T01",
+      "pos": {
+        "x": 2.0,
+        "y": 2.0
+      },
+      "capacity": 6,
+      "wheelchairBays": 1,
+      "accessible": true,
+      "reserved": false,
+      "warmth": 100,
+      "draught": 0.0
+    },
+    {
+      "id": "T2",
+      "label": "T02",
+      "pos": {
+        "x": 8.0,
+        "y": 2.0
+      },
+      "capacity": 5,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 50,
+      "draught": 0.0
+    },
+    {
+      "id": "T3",
+      "label": "T03",
+      "pos": {
+        "x": 13.0,
+        "y": 2.0
+      },
+      "capacity": 6,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 9,
+      "draught": 0.675
+    }
+  ],
+  "households": [
+    {
+      "id": "H1",
+      "name": "Elders",
+      "guestIds": [
+        "G1",
+        "G2"
+      ],
+      "side": "bride",
+      "tier": "critical",
+      "splittable": false,
+      "size": 2,
+      "seatCost": 3
+    },
+    {
+      "id": "H2",
+      "name": "Raju Family",
+      "guestIds": [
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "side": "bride",
+      "tier": "normal",
+      "splittable": false,
+      "size": 3,
+      "seatCost": 3
+    },
+    {
+      "id": "H3",
+      "name": "Suresh Family",
+      "guestIds": [
+        "G6",
+        "G7",
+        "G8"
+      ],
+      "side": "groom",
+      "tier": "normal",
+      "splittable": false,
+      "size": 3,
+      "seatCost": 3
+    },
+    {
+      "id": "H4",
+      "name": "Karan Family",
+      "guestIds": [
+        "G9",
+        "G10",
+        "G11",
+        "G12"
+      ],
+      "side": "both",
+      "tier": "normal",
+      "splittable": false,
+      "size": 4,
+      "seatCost": 4
+    }
+  ],
+  "rules": [
+    {
+      "id": "R1",
+      "kind": "separate",
+      "a": "G3",
+      "b": "G6",
+      "minDistance": 4.0
+    },
+    {
+      "id": "R2",
+      "kind": "near",
+      "a": "G3",
+      "b": "G9",
+      "weight": 8
+    }
+  ],
+  "weights": {
+    "tier": {
+      "critical": 3,
+      "high": 2,
+      "normal": 1
+    },
+    "fairNormal": 50,
+    "fairCritical": 200,
+    "affinity": 10,
+    "slack": 5,
+    "move": 100
+  },
+  "options": {
+    "timeLimitSec": 20.0,
+    "workers": 2,
+    "variants": [
+      "balanced",
+      "warmth_first",
+      "affinity_first"
+    ],
+    "draughtThreshold": 0.3,
+    "wheelchairSeatCost": 2
+  },
+  "guests": [
+    {
+      "id": "G1",
+      "name": "Dadi",
+      "householdId": "H1",
+      "needs": [
+        "draught_sensitive",
+        "wheelchair"
+      ],
+      "age": 78
+    },
+    {
+      "id": "G2",
+      "name": "Dada",
+      "householdId": "H1",
+      "needs": [],
+      "age": 80
+    },
+    {
+      "id": "G3",
+      "name": "Raju Uncle",
+      "householdId": "H2",
+      "needs": [],
+      "age": 55
+    },
+    {
+      "id": "G4",
+      "name": "Rani Aunt",
+      "householdId": "H2",
+      "needs": [],
+      "age": 52
+    },
+    {
+      "id": "G5",
+      "name": "Sonu",
+      "householdId": "H2",
+      "needs": [],
+      "age": 24
+    },
+    {
+      "id": "G6",
+      "name": "Suresh Uncle",
+      "householdId": "H3",
+      "needs": [],
+      "age": 59
+    },
+    {
+      "id": "G7",
+      "name": "Meena Aunt",
+      "householdId": "H3",
+      "needs": [],
+      "age": 56
+    },
+    {
+      "id": "G8",
+      "name": "Priya",
+      "householdId": "H3",
+      "needs": [],
+      "age": 26
+    },
+    {
+      "id": "G9",
+      "name": "Karan",
+      "householdId": "H4",
+      "needs": [],
+      "age": 30
+    },
+    {
+      "id": "G10",
+      "name": "Neha",
+      "householdId": "H4",
+      "needs": [],
+      "age": 29
+    },
+    {
+      "id": "G11",
+      "name": "Aarav",
+      "householdId": "H4",
+      "needs": [
+        "child"
+      ],
+      "age": 6
+    },
+    {
+      "id": "G12",
+      "name": "Diya",
+      "householdId": "H4",
+      "needs": [
+        "child"
+      ],
+      "age": 4
+    }
+  ]
+}

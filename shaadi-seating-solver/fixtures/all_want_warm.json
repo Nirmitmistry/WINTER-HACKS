@@ -1,0 +1,2060 @@
+{
+  "version": 1,
+  "seed": 42,
+  "hall": {
+    "sources": [
+      {
+        "id": "S_HEAT_1",
+        "kind": "heater",
+        "pos": {
+          "x": 4.0,
+          "y": 4.0
+        },
+        "strength": 0.95,
+        "radius": 5.5
+      },
+      {
+        "id": "S_DOOR_1",
+        "kind": "door",
+        "pos": {
+          "x": 20.0,
+          "y": 12.0
+        },
+        "strength": 0.95,
+        "radius": 6.0
+      }
+    ]
+  },
+  "tables": [
+    {
+      "id": "T01",
+      "label": "T01",
+      "pos": {
+        "x": 3.0,
+        "y": 3.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 1,
+      "accessible": true,
+      "reserved": false,
+      "warmth": 92,
+      "draught": 0.0
+    },
+    {
+      "id": "T02",
+      "label": "T02",
+      "pos": {
+        "x": 7.0,
+        "y": 3.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 1,
+      "accessible": true,
+      "reserved": false,
+      "warmth": 74,
+      "draught": 0.0
+    },
+    {
+      "id": "T03",
+      "label": "T03",
+      "pos": {
+        "x": 11.0,
+        "y": 3.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 50,
+      "draught": 0.0
+    },
+    {
+      "id": "T04",
+      "label": "T04",
+      "pos": {
+        "x": 15.0,
+        "y": 3.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 50,
+      "draught": 0.0
+    },
+    {
+      "id": "T05",
+      "label": "T05",
+      "pos": {
+        "x": 19.0,
+        "y": 3.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 50,
+      "draught": 0.0
+    },
+    {
+      "id": "T06",
+      "label": "T06",
+      "pos": {
+        "x": 3.0,
+        "y": 6.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 84,
+      "draught": 0.0
+    },
+    {
+      "id": "T07",
+      "label": "T07",
+      "pos": {
+        "x": 7.0,
+        "y": 6.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 70,
+      "draught": 0.0
+    },
+    {
+      "id": "T08",
+      "label": "T08",
+      "pos": {
+        "x": 11.0,
+        "y": 6.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 50,
+      "draught": 0.0
+    },
+    {
+      "id": "T09",
+      "label": "T09",
+      "pos": {
+        "x": 15.0,
+        "y": 6.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 50,
+      "draught": 0.0
+    },
+    {
+      "id": "T10",
+      "label": "T10",
+      "pos": {
+        "x": 19.0,
+        "y": 6.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 50,
+      "draught": 0.0
+    },
+    {
+      "id": "T11",
+      "label": "T11",
+      "pos": {
+        "x": 3.0,
+        "y": 9.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 54,
+      "draught": 0.0
+    },
+    {
+      "id": "T12",
+      "label": "T12",
+      "pos": {
+        "x": 7.0,
+        "y": 9.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 50,
+      "draught": 0.0
+    },
+    {
+      "id": "T13",
+      "label": "T13",
+      "pos": {
+        "x": 11.0,
+        "y": 9.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 50,
+      "draught": 0.0
+    },
+    {
+      "id": "T14",
+      "label": "T14",
+      "pos": {
+        "x": 15.0,
+        "y": 9.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 48,
+      "draught": 0.026765949982827344
+    },
+    {
+      "id": "T15",
+      "label": "T15",
+      "pos": {
+        "x": 19.0,
+        "y": 9.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 23,
+      "draught": 0.44930603714000655
+    },
+    {
+      "id": "T16",
+      "label": "T16",
+      "pos": {
+        "x": 3.0,
+        "y": 12.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 50,
+      "draught": 0.0
+    },
+    {
+      "id": "T17",
+      "label": "T17",
+      "pos": {
+        "x": 7.0,
+        "y": 12.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 50,
+      "draught": 0.0
+    },
+    {
+      "id": "T18",
+      "label": "T18",
+      "pos": {
+        "x": 11.0,
+        "y": 12.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 50,
+      "draught": 0.0
+    },
+    {
+      "id": "T19",
+      "label": "T19",
+      "pos": {
+        "x": 15.0,
+        "y": 12.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 40,
+      "draught": 0.1583333333333333
+    },
+    {
+      "id": "T20",
+      "label": "T20",
+      "pos": {
+        "x": 19.0,
+        "y": 12.0
+      },
+      "capacity": 10,
+      "wheelchairBays": 0,
+      "accessible": false,
+      "reserved": false,
+      "warmth": 3,
+      "draught": 0.7916666666666666
+    }
+  ],
+  "households": [
+    {
+      "id": "H001",
+      "name": "Contention Family 1",
+      "guestIds": [
+        "G001",
+        "G002",
+        "G003"
+      ],
+      "side": "bride",
+      "tier": "critical",
+      "splittable": false,
+      "size": 3,
+      "seatCost": 3
+    },
+    {
+      "id": "H002",
+      "name": "Contention Family 2",
+      "guestIds": [
+        "G004",
+        "G005",
+        "G006",
+        "G007"
+      ],
+      "side": "groom",
+      "tier": "critical",
+      "splittable": false,
+      "size": 4,
+      "seatCost": 4
+    },
+    {
+      "id": "H003",
+      "name": "Contention Family 3",
+      "guestIds": [
+        "G008",
+        "G009"
+      ],
+      "side": "bride",
+      "tier": "critical",
+      "splittable": false,
+      "size": 2,
+      "seatCost": 2
+    },
+    {
+      "id": "H004",
+      "name": "Contention Family 4",
+      "guestIds": [
+        "G010",
+        "G011",
+        "G012"
+      ],
+      "side": "groom",
+      "tier": "critical",
+      "splittable": false,
+      "size": 3,
+      "seatCost": 3
+    },
+    {
+      "id": "H005",
+      "name": "Contention Family 5",
+      "guestIds": [
+        "G013",
+        "G014",
+        "G015",
+        "G016",
+        "G017"
+      ],
+      "side": "bride",
+      "tier": "critical",
+      "splittable": false,
+      "size": 5,
+      "seatCost": 5
+    },
+    {
+      "id": "H006",
+      "name": "Contention Family 6",
+      "guestIds": [
+        "G018",
+        "G019",
+        "G020",
+        "G021"
+      ],
+      "side": "groom",
+      "tier": "critical",
+      "splittable": false,
+      "size": 4,
+      "seatCost": 4
+    },
+    {
+      "id": "H007",
+      "name": "Contention Family 7",
+      "guestIds": [
+        "G022",
+        "G023",
+        "G024",
+        "G025"
+      ],
+      "side": "bride",
+      "tier": "critical",
+      "splittable": false,
+      "size": 4,
+      "seatCost": 4
+    },
+    {
+      "id": "H008",
+      "name": "Contention Family 8",
+      "guestIds": [
+        "G026",
+        "G027",
+        "G028",
+        "G029"
+      ],
+      "side": "groom",
+      "tier": "critical",
+      "splittable": false,
+      "size": 4,
+      "seatCost": 4
+    },
+    {
+      "id": "H009",
+      "name": "Contention Family 9",
+      "guestIds": [
+        "G030",
+        "G031"
+      ],
+      "side": "bride",
+      "tier": "critical",
+      "splittable": false,
+      "size": 2,
+      "seatCost": 2
+    },
+    {
+      "id": "H010",
+      "name": "Contention Family 10",
+      "guestIds": [
+        "G032",
+        "G033",
+        "G034"
+      ],
+      "side": "groom",
+      "tier": "critical",
+      "splittable": false,
+      "size": 3,
+      "seatCost": 3
+    },
+    {
+      "id": "H011",
+      "name": "Contention Family 11",
+      "guestIds": [
+        "G035",
+        "G036",
+        "G037"
+      ],
+      "side": "bride",
+      "tier": "critical",
+      "splittable": false,
+      "size": 3,
+      "seatCost": 3
+    },
+    {
+      "id": "H012",
+      "name": "Contention Family 12",
+      "guestIds": [
+        "G038",
+        "G039",
+        "G040",
+        "G041"
+      ],
+      "side": "groom",
+      "tier": "critical",
+      "splittable": false,
+      "size": 4,
+      "seatCost": 4
+    },
+    {
+      "id": "H013",
+      "name": "Contention Family 13",
+      "guestIds": [
+        "G042",
+        "G043",
+        "G044",
+        "G045"
+      ],
+      "side": "bride",
+      "tier": "critical",
+      "splittable": false,
+      "size": 4,
+      "seatCost": 4
+    },
+    {
+      "id": "H014",
+      "name": "Contention Family 14",
+      "guestIds": [
+        "G046",
+        "G047",
+        "G048",
+        "G049"
+      ],
+      "side": "groom",
+      "tier": "critical",
+      "splittable": false,
+      "size": 4,
+      "seatCost": 4
+    },
+    {
+      "id": "H015",
+      "name": "Contention Family 15",
+      "guestIds": [
+        "G050",
+        "G051",
+        "G052",
+        "G053"
+      ],
+      "side": "bride",
+      "tier": "critical",
+      "splittable": false,
+      "size": 4,
+      "seatCost": 4
+    },
+    {
+      "id": "H016",
+      "name": "Contention Family 16",
+      "guestIds": [
+        "G054",
+        "G055"
+      ],
+      "side": "groom",
+      "tier": "critical",
+      "splittable": false,
+      "size": 2,
+      "seatCost": 2
+    },
+    {
+      "id": "H017",
+      "name": "Contention Family 17",
+      "guestIds": [
+        "G056",
+        "G057",
+        "G058",
+        "G059",
+        "G060"
+      ],
+      "side": "bride",
+      "tier": "critical",
+      "splittable": false,
+      "size": 5,
+      "seatCost": 5
+    },
+    {
+      "id": "H018",
+      "name": "Contention Family 18",
+      "guestIds": [
+        "G061",
+        "G062",
+        "G063",
+        "G064"
+      ],
+      "side": "groom",
+      "tier": "critical",
+      "splittable": false,
+      "size": 4,
+      "seatCost": 4
+    },
+    {
+      "id": "H019",
+      "name": "Contention Family 19",
+      "guestIds": [
+        "G065",
+        "G066",
+        "G067",
+        "G068"
+      ],
+      "side": "bride",
+      "tier": "critical",
+      "splittable": false,
+      "size": 4,
+      "seatCost": 4
+    },
+    {
+      "id": "H020",
+      "name": "Contention Family 20",
+      "guestIds": [
+        "G069",
+        "G070"
+      ],
+      "side": "groom",
+      "tier": "critical",
+      "splittable": false,
+      "size": 2,
+      "seatCost": 2
+    },
+    {
+      "id": "H021",
+      "name": "Contention Family 21",
+      "guestIds": [
+        "G071",
+        "G072",
+        "G073"
+      ],
+      "side": "bride",
+      "tier": "critical",
+      "splittable": false,
+      "size": 3,
+      "seatCost": 3
+    },
+    {
+      "id": "H022",
+      "name": "Contention Family 22",
+      "guestIds": [
+        "G074",
+        "G075",
+        "G076"
+      ],
+      "side": "groom",
+      "tier": "critical",
+      "splittable": false,
+      "size": 3,
+      "seatCost": 3
+    },
+    {
+      "id": "H023",
+      "name": "Contention Family 23",
+      "guestIds": [
+        "G077",
+        "G078",
+        "G079",
+        "G080",
+        "G081"
+      ],
+      "side": "bride",
+      "tier": "critical",
+      "splittable": false,
+      "size": 5,
+      "seatCost": 5
+    },
+    {
+      "id": "H024",
+      "name": "Contention Family 24",
+      "guestIds": [
+        "G082",
+        "G083",
+        "G084"
+      ],
+      "side": "groom",
+      "tier": "critical",
+      "splittable": false,
+      "size": 3,
+      "seatCost": 3
+    },
+    {
+      "id": "H025",
+      "name": "Contention Family 25",
+      "guestIds": [
+        "G085",
+        "G086",
+        "G087"
+      ],
+      "side": "bride",
+      "tier": "critical",
+      "splittable": false,
+      "size": 3,
+      "seatCost": 3
+    },
+    {
+      "id": "H026",
+      "name": "Contention Family 26",
+      "guestIds": [
+        "G088",
+        "G089",
+        "G090",
+        "G091"
+      ],
+      "side": "groom",
+      "tier": "critical",
+      "splittable": false,
+      "size": 4,
+      "seatCost": 4
+    },
+    {
+      "id": "H027",
+      "name": "Contention Family 27",
+      "guestIds": [
+        "G092",
+        "G093",
+        "G094"
+      ],
+      "side": "bride",
+      "tier": "critical",
+      "splittable": false,
+      "size": 3,
+      "seatCost": 3
+    },
+    {
+      "id": "H028",
+      "name": "Contention Family 28",
+      "guestIds": [
+        "G095",
+        "G096"
+      ],
+      "side": "groom",
+      "tier": "critical",
+      "splittable": false,
+      "size": 2,
+      "seatCost": 2
+    },
+    {
+      "id": "H029",
+      "name": "Contention Family 29",
+      "guestIds": [
+        "G097",
+        "G098"
+      ],
+      "side": "bride",
+      "tier": "critical",
+      "splittable": false,
+      "size": 2,
+      "seatCost": 2
+    },
+    {
+      "id": "H030",
+      "name": "Contention Family 30",
+      "guestIds": [
+        "G099",
+        "G100",
+        "G101",
+        "G102",
+        "G103"
+      ],
+      "side": "groom",
+      "tier": "critical",
+      "splittable": false,
+      "size": 5,
+      "seatCost": 5
+    },
+    {
+      "id": "H031",
+      "name": "Contention Family 31",
+      "guestIds": [
+        "G104",
+        "G105",
+        "G106",
+        "G107",
+        "G108"
+      ],
+      "side": "bride",
+      "tier": "normal",
+      "splittable": false,
+      "size": 5,
+      "seatCost": 5
+    },
+    {
+      "id": "H032",
+      "name": "Contention Family 32",
+      "guestIds": [
+        "G109",
+        "G110",
+        "G111"
+      ],
+      "side": "groom",
+      "tier": "normal",
+      "splittable": false,
+      "size": 3,
+      "seatCost": 3
+    },
+    {
+      "id": "H033",
+      "name": "Contention Family 33",
+      "guestIds": [
+        "G112",
+        "G113",
+        "G114",
+        "G115",
+        "G116"
+      ],
+      "side": "bride",
+      "tier": "normal",
+      "splittable": false,
+      "size": 5,
+      "seatCost": 5
+    },
+    {
+      "id": "H034",
+      "name": "Contention Family 34",
+      "guestIds": [
+        "G117",
+        "G118",
+        "G119"
+      ],
+      "side": "groom",
+      "tier": "normal",
+      "splittable": false,
+      "size": 3,
+      "seatCost": 3
+    },
+    {
+      "id": "H035",
+      "name": "Contention Family 35",
+      "guestIds": [
+        "G120",
+        "G121",
+        "G122"
+      ],
+      "side": "bride",
+      "tier": "normal",
+      "splittable": false,
+      "size": 3,
+      "seatCost": 3
+    },
+    {
+      "id": "H036",
+      "name": "Contention Family 36",
+      "guestIds": [
+        "G123",
+        "G124",
+        "G125",
+        "G126"
+      ],
+      "side": "groom",
+      "tier": "normal",
+      "splittable": false,
+      "size": 4,
+      "seatCost": 4
+    },
+    {
+      "id": "H037",
+      "name": "Contention Family 37",
+      "guestIds": [
+        "G127",
+        "G128",
+        "G129",
+        "G130"
+      ],
+      "side": "bride",
+      "tier": "normal",
+      "splittable": false,
+      "size": 4,
+      "seatCost": 4
+    },
+    {
+      "id": "H038",
+      "name": "Contention Family 38",
+      "guestIds": [
+        "G131",
+        "G132",
+        "G133",
+        "G134",
+        "G135",
+        "G136"
+      ],
+      "side": "groom",
+      "tier": "normal",
+      "splittable": false,
+      "size": 6,
+      "seatCost": 6
+    },
+    {
+      "id": "H039",
+      "name": "Contention Family 39",
+      "guestIds": [
+        "G137",
+        "G138",
+        "G139",
+        "G140"
+      ],
+      "side": "bride",
+      "tier": "normal",
+      "splittable": false,
+      "size": 4,
+      "seatCost": 4
+    },
+    {
+      "id": "H040",
+      "name": "Contention Family 40",
+      "guestIds": [
+        "G141",
+        "G142"
+      ],
+      "side": "groom",
+      "tier": "normal",
+      "splittable": false,
+      "size": 2,
+      "seatCost": 2
+    },
+    {
+      "id": "H041",
+      "name": "Contention Family 41",
+      "guestIds": [
+        "G143",
+        "G144",
+        "G145",
+        "G146"
+      ],
+      "side": "bride",
+      "tier": "normal",
+      "splittable": false,
+      "size": 4,
+      "seatCost": 4
+    },
+    {
+      "id": "H042",
+      "name": "Contention Family 42",
+      "guestIds": [
+        "G147",
+        "G148",
+        "G149",
+        "G150"
+      ],
+      "side": "groom",
+      "tier": "normal",
+      "splittable": false,
+      "size": 4,
+      "seatCost": 4
+    }
+  ],
+  "rules": [],
+  "weights": {
+    "tier": {
+      "critical": 3,
+      "high": 2,
+      "normal": 1
+    },
+    "fairNormal": 50,
+    "fairCritical": 200,
+    "affinity": 10,
+    "slack": 5,
+    "move": 100
+  },
+  "options": {
+    "timeLimitSec": 20.0,
+    "workers": 2,
+    "variants": [
+      "balanced",
+      "warmth_first",
+      "affinity_first"
+    ],
+    "draughtThreshold": 0.3,
+    "wheelchairSeatCost": 2
+  },
+  "guests": [
+    {
+      "id": "G001",
+      "name": "Stress Guest 1",
+      "householdId": "H001",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G002",
+      "name": "Stress Guest 2",
+      "householdId": "H001",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G003",
+      "name": "Stress Guest 3",
+      "householdId": "H001",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G004",
+      "name": "Stress Guest 4",
+      "householdId": "H002",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G005",
+      "name": "Stress Guest 5",
+      "householdId": "H002",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G006",
+      "name": "Stress Guest 6",
+      "householdId": "H002",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G007",
+      "name": "Stress Guest 7",
+      "householdId": "H002",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G008",
+      "name": "Stress Guest 8",
+      "householdId": "H003",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G009",
+      "name": "Stress Guest 9",
+      "householdId": "H003",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G010",
+      "name": "Stress Guest 10",
+      "householdId": "H004",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G011",
+      "name": "Stress Guest 11",
+      "householdId": "H004",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G012",
+      "name": "Stress Guest 12",
+      "householdId": "H004",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G013",
+      "name": "Stress Guest 13",
+      "householdId": "H005",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G014",
+      "name": "Stress Guest 14",
+      "householdId": "H005",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G015",
+      "name": "Stress Guest 15",
+      "householdId": "H005",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G016",
+      "name": "Stress Guest 16",
+      "householdId": "H005",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G017",
+      "name": "Stress Guest 17",
+      "householdId": "H005",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G018",
+      "name": "Stress Guest 18",
+      "householdId": "H006",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G019",
+      "name": "Stress Guest 19",
+      "householdId": "H006",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G020",
+      "name": "Stress Guest 20",
+      "householdId": "H006",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G021",
+      "name": "Stress Guest 21",
+      "householdId": "H006",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G022",
+      "name": "Stress Guest 22",
+      "householdId": "H007",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G023",
+      "name": "Stress Guest 23",
+      "householdId": "H007",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G024",
+      "name": "Stress Guest 24",
+      "householdId": "H007",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G025",
+      "name": "Stress Guest 25",
+      "householdId": "H007",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G026",
+      "name": "Stress Guest 26",
+      "householdId": "H008",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G027",
+      "name": "Stress Guest 27",
+      "householdId": "H008",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G028",
+      "name": "Stress Guest 28",
+      "householdId": "H008",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G029",
+      "name": "Stress Guest 29",
+      "householdId": "H008",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G030",
+      "name": "Stress Guest 30",
+      "householdId": "H009",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G031",
+      "name": "Stress Guest 31",
+      "householdId": "H009",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G032",
+      "name": "Stress Guest 32",
+      "householdId": "H010",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G033",
+      "name": "Stress Guest 33",
+      "householdId": "H010",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G034",
+      "name": "Stress Guest 34",
+      "householdId": "H010",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G035",
+      "name": "Stress Guest 35",
+      "householdId": "H011",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G036",
+      "name": "Stress Guest 36",
+      "householdId": "H011",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G037",
+      "name": "Stress Guest 37",
+      "householdId": "H011",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G038",
+      "name": "Stress Guest 38",
+      "householdId": "H012",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G039",
+      "name": "Stress Guest 39",
+      "householdId": "H012",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G040",
+      "name": "Stress Guest 40",
+      "householdId": "H012",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G041",
+      "name": "Stress Guest 41",
+      "householdId": "H012",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G042",
+      "name": "Stress Guest 42",
+      "householdId": "H013",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G043",
+      "name": "Stress Guest 43",
+      "householdId": "H013",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G044",
+      "name": "Stress Guest 44",
+      "householdId": "H013",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G045",
+      "name": "Stress Guest 45",
+      "householdId": "H013",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G046",
+      "name": "Stress Guest 46",
+      "householdId": "H014",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G047",
+      "name": "Stress Guest 47",
+      "householdId": "H014",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G048",
+      "name": "Stress Guest 48",
+      "householdId": "H014",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G049",
+      "name": "Stress Guest 49",
+      "householdId": "H014",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G050",
+      "name": "Stress Guest 50",
+      "householdId": "H015",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G051",
+      "name": "Stress Guest 51",
+      "householdId": "H015",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G052",
+      "name": "Stress Guest 52",
+      "householdId": "H015",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G053",
+      "name": "Stress Guest 53",
+      "householdId": "H015",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G054",
+      "name": "Stress Guest 54",
+      "householdId": "H016",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G055",
+      "name": "Stress Guest 55",
+      "householdId": "H016",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G056",
+      "name": "Stress Guest 56",
+      "householdId": "H017",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G057",
+      "name": "Stress Guest 57",
+      "householdId": "H017",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G058",
+      "name": "Stress Guest 58",
+      "householdId": "H017",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G059",
+      "name": "Stress Guest 59",
+      "householdId": "H017",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G060",
+      "name": "Stress Guest 60",
+      "householdId": "H017",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G061",
+      "name": "Stress Guest 61",
+      "householdId": "H018",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G062",
+      "name": "Stress Guest 62",
+      "householdId": "H018",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G063",
+      "name": "Stress Guest 63",
+      "householdId": "H018",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G064",
+      "name": "Stress Guest 64",
+      "householdId": "H018",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G065",
+      "name": "Stress Guest 65",
+      "householdId": "H019",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G066",
+      "name": "Stress Guest 66",
+      "householdId": "H019",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G067",
+      "name": "Stress Guest 67",
+      "householdId": "H019",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G068",
+      "name": "Stress Guest 68",
+      "householdId": "H019",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G069",
+      "name": "Stress Guest 69",
+      "householdId": "H020",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G070",
+      "name": "Stress Guest 70",
+      "householdId": "H020",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G071",
+      "name": "Stress Guest 71",
+      "householdId": "H021",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G072",
+      "name": "Stress Guest 72",
+      "householdId": "H021",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G073",
+      "name": "Stress Guest 73",
+      "householdId": "H021",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G074",
+      "name": "Stress Guest 74",
+      "householdId": "H022",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G075",
+      "name": "Stress Guest 75",
+      "householdId": "H022",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G076",
+      "name": "Stress Guest 76",
+      "householdId": "H022",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G077",
+      "name": "Stress Guest 77",
+      "householdId": "H023",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G078",
+      "name": "Stress Guest 78",
+      "householdId": "H023",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G079",
+      "name": "Stress Guest 79",
+      "householdId": "H023",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G080",
+      "name": "Stress Guest 80",
+      "householdId": "H023",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G081",
+      "name": "Stress Guest 81",
+      "householdId": "H023",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G082",
+      "name": "Stress Guest 82",
+      "householdId": "H024",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G083",
+      "name": "Stress Guest 83",
+      "householdId": "H024",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G084",
+      "name": "Stress Guest 84",
+      "householdId": "H024",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G085",
+      "name": "Stress Guest 85",
+      "householdId": "H025",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G086",
+      "name": "Stress Guest 86",
+      "householdId": "H025",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G087",
+      "name": "Stress Guest 87",
+      "householdId": "H025",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G088",
+      "name": "Stress Guest 88",
+      "householdId": "H026",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G089",
+      "name": "Stress Guest 89",
+      "householdId": "H026",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G090",
+      "name": "Stress Guest 90",
+      "householdId": "H026",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G091",
+      "name": "Stress Guest 91",
+      "householdId": "H026",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G092",
+      "name": "Stress Guest 92",
+      "householdId": "H027",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G093",
+      "name": "Stress Guest 93",
+      "householdId": "H027",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G094",
+      "name": "Stress Guest 94",
+      "householdId": "H027",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G095",
+      "name": "Stress Guest 95",
+      "householdId": "H028",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G096",
+      "name": "Stress Guest 96",
+      "householdId": "H028",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G097",
+      "name": "Stress Guest 97",
+      "householdId": "H029",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G098",
+      "name": "Stress Guest 98",
+      "householdId": "H029",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G099",
+      "name": "Stress Guest 99",
+      "householdId": "H030",
+      "needs": [
+        "draught_sensitive"
+      ],
+      "age": 72
+    },
+    {
+      "id": "G100",
+      "name": "Stress Guest 100",
+      "householdId": "H030",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G101",
+      "name": "Stress Guest 101",
+      "householdId": "H030",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G102",
+      "name": "Stress Guest 102",
+      "householdId": "H030",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G103",
+      "name": "Stress Guest 103",
+      "householdId": "H030",
+      "needs": [],
+      "age": 72
+    },
+    {
+      "id": "G104",
+      "name": "Stress Guest 104",
+      "householdId": "H031",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G105",
+      "name": "Stress Guest 105",
+      "householdId": "H031",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G106",
+      "name": "Stress Guest 106",
+      "householdId": "H031",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G107",
+      "name": "Stress Guest 107",
+      "householdId": "H031",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G108",
+      "name": "Stress Guest 108",
+      "householdId": "H031",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G109",
+      "name": "Stress Guest 109",
+      "householdId": "H032",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G110",
+      "name": "Stress Guest 110",
+      "householdId": "H032",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G111",
+      "name": "Stress Guest 111",
+      "householdId": "H032",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G112",
+      "name": "Stress Guest 112",
+      "householdId": "H033",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G113",
+      "name": "Stress Guest 113",
+      "householdId": "H033",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G114",
+      "name": "Stress Guest 114",
+      "householdId": "H033",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G115",
+      "name": "Stress Guest 115",
+      "householdId": "H033",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G116",
+      "name": "Stress Guest 116",
+      "householdId": "H033",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G117",
+      "name": "Stress Guest 117",
+      "householdId": "H034",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G118",
+      "name": "Stress Guest 118",
+      "householdId": "H034",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G119",
+      "name": "Stress Guest 119",
+      "householdId": "H034",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G120",
+      "name": "Stress Guest 120",
+      "householdId": "H035",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G121",
+      "name": "Stress Guest 121",
+      "householdId": "H035",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G122",
+      "name": "Stress Guest 122",
+      "householdId": "H035",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G123",
+      "name": "Stress Guest 123",
+      "householdId": "H036",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G124",
+      "name": "Stress Guest 124",
+      "householdId": "H036",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G125",
+      "name": "Stress Guest 125",
+      "householdId": "H036",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G126",
+      "name": "Stress Guest 126",
+      "householdId": "H036",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G127",
+      "name": "Stress Guest 127",
+      "householdId": "H037",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G128",
+      "name": "Stress Guest 128",
+      "householdId": "H037",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G129",
+      "name": "Stress Guest 129",
+      "householdId": "H037",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G130",
+      "name": "Stress Guest 130",
+      "householdId": "H037",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G131",
+      "name": "Stress Guest 131",
+      "householdId": "H038",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G132",
+      "name": "Stress Guest 132",
+      "householdId": "H038",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G133",
+      "name": "Stress Guest 133",
+      "householdId": "H038",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G134",
+      "name": "Stress Guest 134",
+      "householdId": "H038",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G135",
+      "name": "Stress Guest 135",
+      "householdId": "H038",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G136",
+      "name": "Stress Guest 136",
+      "householdId": "H038",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G137",
+      "name": "Stress Guest 137",
+      "householdId": "H039",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G138",
+      "name": "Stress Guest 138",
+      "householdId": "H039",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G139",
+      "name": "Stress Guest 139",
+      "householdId": "H039",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G140",
+      "name": "Stress Guest 140",
+      "householdId": "H039",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G141",
+      "name": "Stress Guest 141",
+      "householdId": "H040",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G142",
+      "name": "Stress Guest 142",
+      "householdId": "H040",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G143",
+      "name": "Stress Guest 143",
+      "householdId": "H041",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G144",
+      "name": "Stress Guest 144",
+      "householdId": "H041",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G145",
+      "name": "Stress Guest 145",
+      "householdId": "H041",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G146",
+      "name": "Stress Guest 146",
+      "householdId": "H041",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G147",
+      "name": "Stress Guest 147",
+      "householdId": "H042",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G148",
+      "name": "Stress Guest 148",
+      "householdId": "H042",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G149",
+      "name": "Stress Guest 149",
+      "householdId": "H042",
+      "needs": [],
+      "age": 35
+    },
+    {
+      "id": "G150",
+      "name": "Stress Guest 150",
+      "householdId": "H042",
+      "needs": [],
+      "age": 35
+    }
+  ]
+}
