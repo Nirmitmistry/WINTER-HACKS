@@ -72,3 +72,6 @@ make sandbox        # npx ampx sandbox
 - Amplify Gen 2 functions and data can produce CloudFormation circular dependencies. Check the current docs for `resourceGroupName` or pass ARNs at runtime.
 - A solved "infeasible" plan is a business result, not a failed execution. Return it as data and let the workflow succeed.
 - CP-SAT needs integer coefficients. Scale warmth to 0..100 and weights to integers.
+- Docker ≥ v29 adds OCI provenance attestations by default; Lambda rejects them with `InvalidParameterValueException`. Always build with `--provenance=false`: `docker buildx build --platform linux/arm64 --provenance=false --load`. Source: https://docs.aws.amazon.com/lambda/latest/dg/python-image.html
+- Verify that OR-Tools publishes a pre-built `aarch64` wheel for the pinned version before writing the Dockerfile. A source build under QEMU on an x86 host takes 30+ minutes and bloats the layer. Check https://pypi.org/project/ortools/#files before pinning a version.
+- The CDK Lambda construct for every solver function must include `architecture: lambda.Architecture.ARM_64`. The WORKFLOWS.md sketch omits it; add it in P2-3 or the deployed function will run x86_64 regardless of the container image platform.
