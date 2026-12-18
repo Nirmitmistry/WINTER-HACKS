@@ -68,6 +68,24 @@ make sandbox               # deploy a personal Amplify sandbox (npx ampx sandbox
 npm run dev                # frontend against the sandbox
 ```
 
+### Local frontend MVP
+
+The current frontend uses the local Python application boundary and checked-in
+synthetic fixtures; it does not require an Amplify sandbox. Install dependencies
+once with `npm install`, then run these commands in separate terminals from this
+directory:
+
+```bash
+solver/.venv/bin/python scripts/dev_solver_server.py
+npm run dev
+```
+
+Open the Vite URL printed by the second command. The seating page sends the selected
+fixture to the Python CP-SAT solver through the local `/api` proxy. Solver failures
+are shown as errors; canned plans are not used as successful solver results.
+The Python adapter also stores local event data and seating-plan history in
+`.local/shaadi.sqlite3`; see [docs/LOCAL_PERSISTENCE.md](docs/LOCAL_PERSISTENCE.md).
+
 Commands are created in ticket P0-1 of the roadmap; this README is the target state.
 
 ## Documentation

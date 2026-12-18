@@ -27,6 +27,30 @@ export interface Table {
   draught?: number;
 }
 
+export interface SolverProblem {
+  version: number;
+  seed: number;
+  hall: { sources: HallSource[] };
+  tables: Table[];
+  households: Array<Household & { size: number; seatCost: number }>;
+  guests: Guest[];
+  rules: Rule[];
+  weights: Record<string, unknown>;
+  options: Record<string, unknown>;
+}
+
+export interface RepairResult {
+  status: "PROPOSED" | "INFEASIBLE" | "ERROR";
+  problem: SolverProblem;
+  solution: SolverSolution;
+  diff: Diff;
+  previousAssignments: Record<string, string>;
+  updatedAssignments: Record<string, string>;
+  guestsAffected: number;
+  deactivatedRuleIds: string[];
+  summary: string;
+}
+
 export type Need = "draught_sensitive" | "wheelchair" | "infant" | "child" | "vip" | "medical";
 
 export interface Guest {
@@ -67,6 +91,16 @@ export interface SolutionMetrics {
   solveMs: number;
 }
 
+export interface SolverSolution {
+  status: "optimal" | "feasible" | "infeasible" | "error";
+  engine: string;
+  seed: number;
+  assignments: Record<string, string>;
+  metrics: SolutionMetrics | null;
+  explanations: Record<string, Explanation> | null;
+  diagnostics: { reasons: string[]; suggestions: string[]; relaxedGroups: string[] } | null;
+}
+
 export interface WhyNotEntry { table: string; blockedBy: string }
 
 export interface Explanation {
@@ -102,8 +136,7 @@ export type DeltaKind = "add_household" | "resize" | "cancel" | "add_rule" | "re
 
 export interface Delta {
   kind: DeltaKind;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  payload: Record<string, any>;
+  payload: Record<string, unknown>;
   receivedAt: string;
 }
 

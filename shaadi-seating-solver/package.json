@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src --ext .ts,.tsx --max-warnings 0",
-    "test": "vitest run",
+    "test": "vitest run && node scripts/test_local_proxy.mjs",
     "check": "npm run typecheck && npm run test"
   },
   "dependencies": {
