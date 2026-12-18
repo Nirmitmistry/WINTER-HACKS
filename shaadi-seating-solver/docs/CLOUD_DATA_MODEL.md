@@ -2,6 +2,10 @@
 
 **Status: approved target storage design; not implemented. This does not alter `DATA_MODEL.md` or the local SQLite schema. Initial AWS spend authorization is ₹0; cost feasibility is unproven.**
 
+The cloud-independent service and repository protocols in `solver/service.py` are
+implemented and tested with in-memory repositories. This DynamoDB layout and all
+production storage adapters remain proposed and unimplemented.
+
 The cloud API stores the canonical solver `Problem` as one immutable event-revision
 snapshot. This matches the current app, which loads and edits an entire event
 problem. The application checks encoded item size before writing. DynamoDB items
@@ -31,7 +35,7 @@ canonical data model; display names are never keys.
 | Plan result | `EVENT#{eventId}` | `PLAN#{createdAt}#{planId}` | Result snapshot immutable; lifecycle/decision fields conditionally transition |
 | Repair history | `EVENT#{eventId}` | `REPAIR#{createdAt}#{repairId}` | Append-only request and result reference |
 | Plan decision | `EVENT#{eventId}` | `DECISION#{createdAt}#{decisionId}` | Append-only accept/reject audit record |
-| Idempotency record | `ACTOR#{actorSub}` | `IDEMP#{keyHash}` | Request hash and resulting job ID; expires under approved retention |
+| Idempotency record | `ACTOR#{actorSub}` | `IDEMP#{scopeHash}` | Operation/event/key digest, request hash and resulting job ID; expires under approved retention |
 
 Owner-scoped access patterns are mandatory. The authoritative event-list
 mechanism is a sparse GSI on event-head (`META`) items in the same base table;
@@ -130,7 +134,7 @@ is represented by the event head pointer plus a separate decision record.
 | Read a historical revision | Strong `GetItem` by exact event/revision key |
 | List plans, jobs or repairs for event | Query `PK=EVENT#{id}` with the relevant `SK` prefix and a pagination cursor |
 | Read job/plan | Exact event partition and sort key; verify owner before returning |
-| Check idempotency | Exact `ACTOR#{sub}` / `IDEMP#{keyHash}` read |
+| Check idempotency | Exact `ACTOR#{sub}` / `IDEMP#{scopeHash}` read |
 | Download oversized plan/snapshot | Short-lived pre-signed S3 URL after event/plan authorization |
 
 Paginate all history reads. The UI requests only a bounded page and can fetch a
@@ -146,10 +150,10 @@ recomputes derived `size`/`seatCost` and physics through the existing model, and
 computes a canonical digest. It then uses a `TransactWriteItems` operation to:
 
 1. Put `REV#{nextRevision}` with a condition that the key does not already exist.
-2. Update `META.currentRevision` only if it still equals the caller's expected
-   revision and `ownerSub` equals the authenticated actor.
-3. Update event-head summary attributes if needed; DynamoDB propagates the changed
-   head attributes to the sparse owner GSI.
+2. Update the event head only if its current revision equals the caller's expected
+   revision and `ownerSub` equals the authenticated actor. Advance the revision,
+   update summary/owner-index attributes, and clear `acceptedPlanId` (the old plan
+   remains historical) in that one head update.
 
 The event head and revision are two distinct items, so the transaction can publish
 them atomically. DynamoDB transactions support at most 100 unique items and 4 MB
@@ -194,13 +198,78 @@ referenced revision objects.
 
 ## Idempotency
 
-Require an `Idempotency-Key` for solve and repair creation. Hash the key before
-using it in a DynamoDB key. Store actor, event, request-body digest, source revision,
-job ID and expiry. A retry with the same key and digest returns the same job. A key
-reused with different content returns `409 idempotency_key_reused`. The record
-retention window is a business/operations choice; DynamoDB TTL cleanup is
-asynchronous, so application logic must check its expiry timestamp rather than
-relying on immediate deletion.
+Require an `Idempotency-Key` for solve and repair creation. Define the namespace as
+`(verified owner sub, event ID, operation, client key)`. Derive `scopeHash` from a
+canonical encoding of `(event ID, operation, client key)` and hash the raw key
+before storing it as an attribute; do not put the raw key in a DynamoDB key. Store
+the owner, event, operation, key digest, canonical request-body digest, source
+revision, job ID and expiry. The request digest includes the source revision and
+operation parameters. A retry with the same key and digest returns the original
+job even if the event has advanced. Reusing that scoped key with different content
+returns `409 idempotency_key_reused`.
+
+The application service defines `create_or_get_job` as one atomic repository
+operation. For an existing key, the repository first compares the digest and
+returns the existing job; for a new key it atomically reserves the key, creates
+the job, and condition-checks event ownership, expected revision, and (for repair)
+the currently accepted base plan. A payload mismatch conflicts; a new request with
+a stale revision/base plan conflicts without creating a job. The in-memory test
+repository exercises duplicate concurrency, but no durable adapter currently
+implements these guarantees. The record retention window remains a business and
+operations choice; DynamoDB TTL cleanup is asynchronous, so application logic must
+check expiry rather than relying on immediate deletion.
+
+## Required repository transaction semantics
+
+These are requirements on a future durable adapter, not behavior verified by the
+in-memory test double. Repository methods that publish state must be conditional
+transactions with no partial writes:
+
+- `EventRepository.update_event` must transactionally condition-check the head's
+  `ownerSub` and exact `revision`, put the next immutable revision only when its
+  key is absent, update the event head, and clear `acceptedPlanId` (or explicitly
+  mark that pointer non-current) in the same transaction. Existing plan records
+  remain historical and immutable. A failed condition leaves the head, revision,
+  and plan pointer untouched.
+- `PlanRepository.accept_plan` must condition-check event ownership/revision and
+  the plan's event ID, exact `sourceRevision`, verification result and version
+  ordering before updating the accepted pointer and decision metadata. Repeating
+  acceptance of that same pointer may return idempotently; an older version must
+  not change it.
+- `RepairRepository.accept_repair` must condition-check owner, event revision,
+  repair event/state/source revision, current accepted `basePlanId`, candidate
+  identity/source and verified result; then put the next immutable event
+  revision, advance the head and accepted-plan pointer, and mark the proposal
+  accepted as one transaction. Concurrent acceptances based on the same old
+  head must leave at most one winner; all failed writes leave every item intact.
+- `RepairRepository.reject_repair` must condition-check owner, event relationship
+  and `decision = PENDING`, then transition the decision once. It must not write
+  the event head, revision or accepted-plan pointer.
+
+For DynamoDB, implement these checks with `TransactWriteItems`, `ConditionCheck`
+or conditional `Put`/`Update` operations on the exact event-head, immutable
+revision, plan and repair keys. Keep the entire acceptance write set in one
+transaction and translate conditional cancellation to a conflict. DynamoDB
+transaction limits, item sizes and any referenced S3 artifact consistency must be
+accounted for. Local tests exercise service semantics and a synchronized in-memory
+double only; they do not prove DynamoDB serialization, transaction capacity, or
+failure behavior. A future adapter needs integration tests against an approved
+test environment before those guarantees can be claimed.
+
+## Job dispatch recovery (future, not implemented)
+
+Durable job creation can succeed while `StartExecution` fails or returns an
+uncertain network error. The planned adapter must prevent a permanently queued
+job from being silently abandoned. Atomically create the job, idempotency record
+and an outbox/dispatch record in the same DynamoDB transaction. A dispatcher
+claims pending outbox records conditionally, starts the Standard workflow with a
+deterministic execution name derived from `jobId`, and marks dispatch confirmed
+only after reconciling the response. Retries use the same job and execution name;
+an uncertain start is reconciled by querying the known execution/job state rather
+than creating another job. A bounded retry policy plus a scheduled reconciler
+must find old `QUEUED` jobs without confirmed dispatch and retry or transition
+them to a sanitized terminal dispatch error. The outbox, dispatcher, workflow
+start and queued-job recovery are not implemented in this repository.
 
 Step Functions Standard execution names should be deterministic from the job ID,
 but task writes still need conditional idempotency. A workflow Retry can replay an

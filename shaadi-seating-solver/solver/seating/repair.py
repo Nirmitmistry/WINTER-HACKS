@@ -517,6 +517,19 @@ def _apply_delta(
     )
 
 
+def validate_delta(problem: Problem, prev: Solution, delta: Delta) -> None:
+    """Validate operation-specific delta data without invoking the optimizer.
+
+    This shares repair's canonical application/validation path with request
+    boundaries that must reject malformed changes before queuing work.
+    """
+    if prev.status not in ("optimal", "feasible") or verify(problem, prev.assignments):
+        raise ValidationError(
+            [ValidationIssue(code="invalid_base_plan", message="Base plan is not feasible")]
+        )
+    _apply_delta(problem, prev, delta)
+
+
 def _frozen_critical_and_pinned(
     problem: Problem,
     working_assignments: Mapping[str, str],

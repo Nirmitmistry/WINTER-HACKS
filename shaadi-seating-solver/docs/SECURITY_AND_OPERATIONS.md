@@ -5,7 +5,25 @@ household relations, accessibility needs, table assignments and family rules are
 personal/sensitive event data. Treat the entire event snapshot and solver result
 as confidential.
 
+The service's `service_error_payload` is the public error boundary: serialize only
+its stable code, fixed safe message and validation issue codes. For operational
+logs, use `safe_service_log_fields` plus an opaque request/job identifier and
+counts. Do not log exception messages, `logger.exception` tracebacks, chained
+causes, SQL statements, request/response bodies, or guest/event snapshots. The
+service suppresses raw causes in displayed exception tracebacks and retains only
+the internal exception class name as a diagnostic category; do not add the raw
+cause back to client responses or logs. These helpers are implemented, but no
+cloud HTTP error mapper or production logging configuration exists yet.
+
 ## Authentication and authorization
+
+The cloud-independent application service in `solver/service.py` is implemented:
+it requires an injected `CallerIdentity` before repository access and performs
+owner-scoped reads and writes through repository interfaces. The identity is only
+trusted when supplied by an outer verified-authentication boundary. The service
+does not verify JWTs, inspect HTTP headers, or accept an owner from request data.
+The local development HTTP/SQLite adapter does not use this service and remains
+unauthenticated for local use; neither it nor the service is a deployed cloud API.
 
 - Cognito User Pool authenticates planners. Use short-lived access tokens with
   TLS-only API access; use the API Gateway HTTP API JWT authorizer to check token
@@ -16,6 +34,12 @@ as confidential.
   the event head's `ownerSub` on the server. Derive actor only from verified JWT
   `sub`; never authorize from request body, URL owner ID or client state. Resolve
   job/plan ownership through the parent event before returning data.
+- Production event/plan/repair repositories remain unimplemented. Their methods
+  must use owner-scoped keys or conditional expressions and hide unauthorized
+  resources as the same `404` as missing resources. `JobRepository` must provide
+  atomic idempotency reservation with the event revision and repair base-plan
+  conditions; the checked-in in-memory test double is not durable storage or proof
+  of cloud concurrency behavior.
 - In API v1, update event content only through the revision-guarded complete-problem
   `PUT /v1/events/{eventId}`. Individual guest, household, table and rule routes
   are deferred. Validate the whole candidate and its references before atomically

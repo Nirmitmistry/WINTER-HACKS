@@ -1,8 +1,10 @@
 # Cloud API contract proposal
 
-**Status: approved target cloud transport contract; not implemented.** It wraps the
-existing Python solver contract. Cloud deployment is blocked until account, Region
-and ₹0 cost checks pass. Do not change `docs/API_CONTRACT.md` or the
+**Status: approved target cloud transport contract; HTTP transport is not implemented.**
+The cloud-independent application service and repository protocols are implemented
+in `solver/service.py`; no production repository adapter or cloud route invokes them
+yet. It wraps the existing Python solver contract. Cloud deployment is blocked until
+account, Region and ₹0 cost checks pass. Do not change `docs/API_CONTRACT.md` or the
 `solver/application.py` operation/result shapes as part of this design.
 
 ## Authentication and ownership
@@ -29,9 +31,17 @@ authorization review.
 - Event write routes require `If-Match: "rev-{revision}"`. A mismatch returns
   `409 revision_conflict` and does not write.
 - A successful event write returns the new `ETag` and revision.
-- Solve/repair creation requires an `Idempotency-Key` header. A repeated key and
-  identical request returns the original job; a repeated key with a different
-  request returns `409 idempotency_key_reused`.
+- Solve/repair creation requires an `Idempotency-Key` header. The key namespace is
+  `(verified owner, event, operation, key)`. The canonical request digest includes
+  the source revision and operation payload. A repeated key and identical digest
+  returns the original job, including when its source event has since advanced; a
+  repeated key with a different digest returns `409 idempotency_key_reused`.
+- A repository creates/reserves an idempotency record and job atomically. For a new
+  key it also conditionally checks event ownership, expected revision and, for
+  repair, the current accepted base plan in that same atomic operation. An existing
+  matching key is returned before mutable revision/base-plan checks. The service
+  protocol defines this guarantee; no concrete production adapter currently
+  implements it, so cloud concurrency safety is not yet verified.
 - Responses never log or echo full guest records in errors. Validation issues may
   contain field paths and opaque IDs, not guest names or accessibility notes.
 - The canonical `Problem` JSON follows `DATA_MODEL.md`; `seatCost`, `size`, warmth
@@ -139,7 +149,8 @@ timed-out solve.
 - `GET /v1/events/{eventId}/plans/{planId}` — result, metrics, explanation and
   assignments; the server checks current ownership and verification record.
 - `POST /v1/events/{eventId}/plans/{planId}/accept` — requires `If-Match` for the
-  current event revision. A verified `READY` plan must refer to that revision. A
+  current event revision. A verified `READY` plan must refer to that exact
+  `sourceRevision`; metadata-only edits also make older plans stale. A
   verified repair proposal may publish its candidate revision atomically. Returns
   `200` with accepted plan ID and resulting revision.
 - `POST /v1/events/{eventId}/plans/{planId}/reject` — explicitly rejects a repair
@@ -172,7 +183,9 @@ Headers: `Authorization`, `If-Match`, `Idempotency-Key`.
 ```
 
 The API checks the accepted base plan belongs to the event and is current for the
-supplied revision. The existing delta validation remains authoritative. Response
+supplied revision. Before job/idempotency reservation, operation-specific delta
+validation applies the canonical repair transformation in memory; invalid cancel,
+resize, add-household, add-rule or table-removal payloads create no job. Response
 is `202` with a `QUEUED` job. A feasible, verified result ends `PROPOSED`, stores
 the complete `RepairResult` contract, movement diff and separate candidate problem,
 but leaves both the active event revision and accepted-plan pointer untouched
@@ -209,6 +222,34 @@ until explicit approval. A stale proposal cannot be rebased automatically.
 Solver infeasibility and solver runtime errors are delivered in job data, not
 transport status. The existing local contract's validation envelope and
 `Solution`/`RepairResult` fields remain unchanged inside the worker boundary.
+The application service exposes a public-safe `ServiceError` serializer that
+contains only its stable code, safe message, and validation issue codes. Its
+separate diagnostic category is allowlisted for internal logs; raw exception
+messages, exception chains, SQL text and request bodies must not be returned or
+logged.
+
+## Implemented service boundary versus proposed transport
+
+`solver/service.py` defines an injected `CallerIdentity`, owner-scoped event
+operations, job status reads, plan/repair access and decisions, revision checks,
+validated complete problem updates, and job idempotency semantics through
+repository protocols. It has no HTTP status mapping and does not verify JWTs.
+Tests use an in-memory
+repository double with atomic reservation. The local HTTP adapter continues to
+use `SQLiteRepository` directly and is a separate, unauthenticated development
+interface; it is not an implementation of the cloud service protocols. Cognito
+JWT verification, API Gateway routes, DynamoDB/SQLite repository adapters, job
+dispatch, and cloud deployment remain unimplemented.
+
+The service protocols require a future repository to implement atomic event,
+plan and repair state transitions with conditional transaction semantics. The
+current synchronized in-memory test double checks those state transitions only;
+it is not evidence of durable transaction behavior. Durable job creation can
+succeed while workflow dispatch fails, so the proposed cloud adapter must write
+an outbox entry atomically with the job and idempotency record. A dispatcher must
+use a deterministic execution name derived from `jobId`, reconcile uncertain
+start responses, retry the same job, and recover queued jobs lacking confirmed
+dispatch. This outbox and recovery process is future work and is not implemented.
 
 ## Polling
 

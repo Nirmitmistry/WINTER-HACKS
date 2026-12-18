@@ -43,7 +43,9 @@ does not authorize deployment or paid AWS usage under the ₹0 budget. See
 |---|---|---|
 | Solver | Python CP-SAT, validation, repair, explanation | Reuse through Python worker tasks |
 | Verification | Independent Python verifier | Separate verifier task; only verified assignments can become plans |
-| API | Local Python HTTP adapter; synchronous solver contract | Authenticated HTTP API that creates jobs and returns job IDs |
+| Application service | Cloud-independent `solver/service.py` with injected caller identity, repository protocols, owner checks, revision preconditions, idempotency policy, and sanitized application errors; tested with in-memory repositories | Same service behind authenticated cloud transport and durable conditional repositories |
+| Repository adapters | Local SQLite store remains functional behind the local HTTP adapter; it does not implement cloud service protocols or owner/job records | DynamoDB event, revision, plan, repair and job repositories with atomic conditions |
+| API | Local Python HTTP adapter; synchronous solver contract; new service is not wired to this local adapter | Authenticated HTTP API that creates jobs and returns job IDs |
 | Frontend | React/Vite, local adapter and SQLite | Static frontend on Amplify Hosting; authenticated cloud API client |
 | Persistence | Local SQLite, optimistic revision checks | DynamoDB immutable revisions, plans, jobs and audit records |
 | Authentication/ownership | Not implemented | Cognito JWT plus backend event ownership checks |
@@ -54,6 +56,33 @@ The current API handler and `application.handle_request` remain useful inside a
 Python worker, but neither implements authentication, durable jobs, cloud
 ownership, or persistence. No existing local endpoint should be exposed as a
 production API without the new authorization and job boundary.
+
+`solver/service.py` is transport and storage independent. Its `CallerIdentity` is
+provided by an outer trusted boundary; the service never reads request-body user
+IDs or HTTP headers. `EventRepository` scopes event reads by owner and defines
+revision-conditional updates. Plan and repair repositories receive event-scoped
+operations only after the service authorizes the parent event. `JobRepository`
+must atomically resolve an idempotency key, create a new job, and check current
+event revision and repair base-plan state. These are interface guarantees, not
+claims about an existing durable adapter. The service is not yet integrated into
+the local SQLite HTTP routes, and there is no DynamoDB adapter, JWT verifier, HTTP
+error mapper, or cloud job dispatcher.
+
+The service repository protocols specify the atomic write sets required for event
+revision publication, exact-source-revision plan acceptance, repair acceptance,
+and repair rejection. Event edits publish the next immutable revision and
+invalidate the current accepted-plan pointer in one operation. Repair acceptance
+publishes the next revision, accepted-plan pointer, and proposal decision
+together. A future DynamoDB adapter must use owner/revision/state conditions in
+`TransactWriteItems`; the synchronized in-memory test adapter is only a contract
+test double and does not prove DynamoDB transaction or concurrency behavior.
+
+Job creation and workflow dispatch have a separate failure boundary: durable job
+creation may succeed while workflow start fails or returns an uncertain response.
+The future design requires an atomic job/idempotency/outbox write, conditional
+outbox claims, deterministic workflow execution names derived from `jobId`, and a
+bounded reconciler for queued jobs without confirmed dispatch. These mechanisms,
+the workflow dispatcher, and queued-job recovery are not implemented.
 
 Cloud API v1 uses `PUT /v1/events/{eventId}` with `If-Match` to publish a complete
 event problem and metadata as one immutable revision. Individual guest,
@@ -166,6 +195,13 @@ stored as `PROPOSED`; the accepted plan pointer and current event revision do no
 change. The planner must explicitly accept it. Acceptance conditionally publishes
 the proposed revision and accepted plan pointer together. Rejection leaves the
 accepted state unchanged.
+
+If durable job creation succeeds but workflow start fails, the future dispatcher
+must retry with the same `jobId`-derived execution name, reconcile uncertain
+responses against job/execution state, and avoid creating another job. A bounded
+retry policy and scheduled reconciliation must find old queued jobs without
+confirmed dispatch and retry or expose a sanitized terminal dispatch error. This
+outbox/reconciliation path is not implemented.
 
 ## Performance and reliability
 
