@@ -118,10 +118,16 @@ sequenceDiagram
 Repair starts from the accepted plan identified by the request and uses the exact
 source event revision. Tier 0, Tier 1, Tier 2 and diagnosis retain the existing
 hard-rule behavior, including preserving critical and pinned households. A
-candidate repair problem remains a proposal until approval. Approval checks that
-the event still has the source revision; if it changed, return a conflict and
-require a fresh planner review/retry. Never silently merge a candidate onto newer
-guest or rule data.
+candidate repair problem and plan remain separate, durable proposal records until
+approval. Creating or refreshing a proposal does not change the active event
+revision or accepted-plan pointer. Approval is a distinct owner action after
+explicit confirmation; it checks that the event still has the proposal's
+`sourceRevision`, re-verifies the exact candidate, and atomically writes the next
+event revision, accepted-plan pointer and decision record. If the revision changed,
+return a conflict and require a fresh repair; never silently merge a candidate
+onto newer guest or rule data. Rejection records the decision and leaves active
+event and plan state unchanged. A pending proposal restored after refresh remains
+pending and is never accepted implicitly.
 
 ## Retries, idempotency and timeouts
 

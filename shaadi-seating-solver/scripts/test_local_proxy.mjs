@@ -98,13 +98,105 @@ try {
   const history = (await json(await fetch(`${base}/events/${encodeURIComponent(eventId)}/plans`))).plans;
   if (history.length !== 1 || history[0].id !== plan.id) throw new Error("Plan history did not return the saved plan.");
 
+  const acceptedBaseResponse = await fetch(`${base}/events/${encodeURIComponent(eventId)}/plans/${encodeURIComponent(plan.id)}/accept`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ revision: reopened.revision }),
+  });
+  if (!acceptedBaseResponse.ok) throw new Error("Base plan could not be accepted.");
+  const acceptedBase = (await json(acceptedBaseResponse)).plan;
+  const delta = JSON.parse(await readFile(join(root, "fixtures/late_small_family.json"), "utf8"));
+  const sourceEvent = (await json(await fetch(`${base}/events/${encodeURIComponent(eventId)}`))).event;
+
+  async function runRepair() {
+    const response = await fetch(`${base}/api`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ operation: "repair", problem: fixture, previousSolution: solution, delta }),
+    });
+    if (!response.ok) throw new Error(`Repair solver returned ${response.status}.`);
+    const result = await json(response);
+    if (result.status !== "PROPOSED") throw new Error(`Repair was ${result.status}, expected PROPOSED.`);
+    return result;
+  }
+
+  const rejectedCandidate = await runRepair();
+  const rejectedResponse = await fetch(`${base}/events/${encodeURIComponent(eventId)}/repairs`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ delta, result: rejectedCandidate, planId: acceptedBase.id, sourceRevision: sourceEvent.revision }),
+  });
+  if (rejectedResponse.status !== 201) throw new Error("Repair proposal was not persisted.");
+  const rejectedRecord = (await json(rejectedResponse)).repair;
+  const afterProposal = (await json(await fetch(`${base}/events/${encodeURIComponent(eventId)}`))).event;
+  if (afterProposal.revision !== sourceEvent.revision || afterProposal.latestAcceptedPlan.id !== acceptedBase.id) {
+    throw new Error("Persisting a proposal changed the event revision or accepted plan.");
+  }
+  const pendingRecords = (await json(await fetch(`${base}/events/${encodeURIComponent(eventId)}/repairs`))).repairs;
+  if (pendingRecords[0].decision !== "PENDING") throw new Error("Pending proposal did not survive reopening.");
+  const rejectedAction = await fetch(`${base}/events/${encodeURIComponent(eventId)}/repairs/${encodeURIComponent(rejectedRecord.repairId)}/reject`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({}),
+  });
+  if ((await json(rejectedAction)).repair.decision !== "REJECTED") throw new Error("Repair proposal was not rejected.");
+  const afterReject = (await json(await fetch(`${base}/events/${encodeURIComponent(eventId)}`))).event;
+  if (afterReject.revision !== sourceEvent.revision || afterReject.latestAcceptedPlan.id !== acceptedBase.id) {
+    throw new Error("Rejecting a proposal changed the event revision or accepted plan.");
+  }
+
+  const acceptedCandidate = await runRepair();
+  const acceptedProposalResponse = await fetch(`${base}/events/${encodeURIComponent(eventId)}/repairs`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ delta, result: acceptedCandidate, planId: acceptedBase.id, sourceRevision: sourceEvent.revision }),
+  });
+  const acceptedProposal = (await json(acceptedProposalResponse)).repair;
+  const acceptResponse = await fetch(`${base}/events/${encodeURIComponent(eventId)}/repairs/${encodeURIComponent(acceptedProposal.repairId)}/accept`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ revision: sourceEvent.revision }),
+  });
+  if (!acceptResponse.ok) throw new Error(`Repair acceptance returned ${acceptResponse.status}.`);
+  const acceptedRepair = await json(acceptResponse);
+  if (acceptedRepair.event.revision !== sourceEvent.revision + 1
+    || acceptedRepair.event.latestAcceptedPlan.id !== acceptedRepair.plan.id
+    || acceptedRepair.repair.decision !== "ACCEPTED"
+    || !acceptedRepair.event.problem.households.some((household) => household.id === "H_LATE_SMALL")) {
+    throw new Error("Accepted repair did not atomically publish the candidate state.");
+  }
+
+  const stalePlanAccept = await fetch(`${base}/events/${encodeURIComponent(eventId)}/plans/${encodeURIComponent(acceptedBase.id)}/accept`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ revision: acceptedRepair.event.revision }),
+  });
+  if (stalePlanAccept.status !== 409) throw new Error(`Stale plan acceptance returned ${stalePlanAccept.status}, expected 409.`);
+  const afterStalePlanAccept = (await json(await fetch(`${base}/events/${encodeURIComponent(eventId)}`))).event;
+  if (afterStalePlanAccept.latestAcceptedPlan.id !== acceptedRepair.plan.id) {
+    throw new Error("A stale plan replaced the accepted repair plan.");
+  }
+
+  const staleCandidate = await fetch(`${base}/events/${encodeURIComponent(eventId)}/repairs`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ delta, result: acceptedCandidate, planId: acceptedRepair.plan.id, sourceRevision: acceptedRepair.event.revision }),
+  });
+  const staleProposal = (await json(staleCandidate)).repair;
+  const newerEventResponse = await fetch(`${base}/events/${encodeURIComponent(eventId)}`, {
+    method: "PUT", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name: "Newer event revision", date: created.date, problem: acceptedRepair.event.problem, revision: acceptedRepair.event.revision }),
+  });
+  if (!newerEventResponse.ok) throw new Error("Could not prepare stale repair revision test.");
+  const newerEvent = (await json(newerEventResponse)).event;
+  const staleAccept = await fetch(`${base}/events/${encodeURIComponent(eventId)}/repairs/${encodeURIComponent(staleProposal.repairId)}/accept`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ revision: newerEvent.revision }),
+  });
+  if (staleAccept.status !== 409) throw new Error(`Stale repair accept returned ${staleAccept.status}, expected 409.`);
+  const afterStaleAccept = (await json(await fetch(`${base}/events/${encodeURIComponent(eventId)}`))).event;
+  if (afterStaleAccept.revision !== newerEvent.revision
+    || afterStaleAccept.latestAcceptedPlan.id !== acceptedRepair.plan.id) {
+    throw new Error("Stale repair acceptance changed the newer event or accepted plan.");
+  }
+
   const staleResponse = await fetch(`${base}/events/${encodeURIComponent(eventId)}`, {
     method: "PUT", headers: { "content-type": "application/json" },
     body: JSON.stringify({ name: "Stale overwrite", date: created.date, problem: fixture, revision: 1 }),
   });
   if (staleResponse.status !== 409) throw new Error(`Stale save returned ${staleResponse.status}, expected 409.`);
 
-  console.log("Vite proxy integration passed: event create/save/reopen, real solve, plan history, stale-write conflict.");
+  console.log("Vite proxy integration passed: event create/save/reopen, real solve, plan history, repair proposal/reject/accept, stale plan acceptance, stale repair conflict, stale-write conflict.");
 } finally {
   vite?.kill("SIGTERM");
   adapter?.kill("SIGTERM");

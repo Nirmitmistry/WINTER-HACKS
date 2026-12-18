@@ -16,6 +16,10 @@ as confidential.
   the event head's `ownerSub` on the server. Derive actor only from verified JWT
   `sub`; never authorize from request body, URL owner ID or client state. Resolve
   job/plan ownership through the parent event before returning data.
+- In API v1, update event content only through the revision-guarded complete-problem
+  `PUT /v1/events/{eventId}`. Individual guest, household, table and rule routes
+  are deferred. Validate the whole candidate and its references before atomically
+  publishing a revision; a stale `If-Match` must not overwrite newer data.
 - Approved v1 policy is one owner per event. Collaboration, invitations, shared
   ownership and real-time subscriptions are deferred. A future model needs explicit
   roles, expiring invitations, revocation, ownership-transfer rules, audit

@@ -1,6 +1,6 @@
 # Python Solver API Contract
 
-This document records the Python core contract and its thin application boundary. The application request envelope is implemented in `solver/application.py`; `solver/handlers/api.py` adapts API Gateway proxy events to JSON HTTP responses without importing AWS SDKs. Authentication, persistence, GraphQL, asynchronous job management, and AWS resources remain unimplemented.
+This document records the pure Python solver/application contract and its Lambda adapter. `solver/application.py` parses operation requests and returns solver results; `solver/handlers/api.py` adapts API Gateway proxy events to JSON HTTP responses without importing AWS SDKs. Neither boundary implements authentication, persistence, or asynchronous job management. The separate local development HTTP adapter in `scripts/dev_solver_server.py` implements SQLite event, plan, and repair-history persistence through `solver/store.py`, but has no authentication and is not a cloud persistence implementation. The proposed cloud repository and job layer remain unimplemented.
 
 ## Implemented entry points
 

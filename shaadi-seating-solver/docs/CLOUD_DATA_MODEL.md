@@ -138,8 +138,10 @@ selected full plan separately. Do not return all revisions or artifacts by defau
 
 ## Revision writes and concurrency
 
-Every accepted edit creates a new immutable revision; it never edits a prior
-snapshot. The API normalizes and validates the complete candidate `Problem`,
+The v1 event content-update API is `PUT /v1/events/{eventId}` with event metadata and
+the complete canonical `Problem`; individual guest, household, table and rule
+mutation routes are deferred. Every accepted edit creates a new immutable
+revision; it never edits a prior snapshot. The API normalizes and validates the complete candidate `Problem`,
 recomputes derived `size`/`seatCost` and physics through the existing model, and
 computes a canonical digest. It then uses a `TransactWriteItems` operation to:
 
@@ -172,13 +174,21 @@ referenced revision objects.
 - A solve plan references the exact immutable source revision.
 - A repair proposal stores its immutable candidate snapshot at
   `CANDIDATE#{jobId}` separately from the current event head. It is not a published
-  revision while pending; the event remains unchanged.
+  revision while pending; the event revision and accepted-plan pointer remain
+  unchanged. Proposal persistence must not mutate the active event snapshot.
 - The verifier checks the candidate against the exact problem snapshot and stores
   the violation count/result. Only zero-violation feasible results can be accepted.
-- Acceptance conditionally checks the event's current revision and, for repair,
-  copies the candidate snapshot into the next `REV#...` item, advances the head and
-  points `acceptedPlanId` at the plan in one transaction. A stale candidate returns
-  a conflict and remains history only.
+- Acceptance requires explicit owner action and `If-Match` for the proposal's
+  `sourceRevision`. It rechecks the independent verifier result, then conditionally
+  copies the candidate snapshot into the next `REV#...` item, advances the event
+  head and points `acceptedPlanId` at the candidate plan in one transaction. The
+  transaction also records an append-only acceptance decision and conditionally
+  transitions the proposal/job. A stale candidate returns a conflict and remains
+  history only; no active event or accepted-plan values change.
+- Rejection conditionally records an append-only rejection decision and terminal
+  proposal state. It does not update the event head, create an active revision,
+  or change the accepted-plan pointer. Refreshing the client only reloads pending
+  proposal state; it never implies acceptance.
 - A decision record is append-only. Plan result data is immutable; only small
   lifecycle metadata can transition with conditional writes.
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { listEvents, solveSeating } from "./client.js";
+import { acceptPlan, listEvents, solveSeating } from "./client.js";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -14,6 +14,23 @@ describe("local API error and response handling", () => {
     }));
 
     await expect(listEvents()).rejects.toMatchObject({ kind: "validation", message: "problem is invalid" });
+  });
+
+  it("sends an expected revision and identifies a committed acceptance response failure", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false, status: 500,
+      text: async () => JSON.stringify({ error: {
+        code: "acceptance_committed_response_unavailable",
+        message: "The acceptance committed, but its result could not be loaded.",
+        committed: true,
+      } }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(acceptPlan("event-1", "plan-1", 7)).rejects.toMatchObject({
+      kind: "committed", code: "acceptance_committed_response_unavailable",
+    });
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ revision: 7 });
   });
 
   it("handles a non-JSON proxy error without leaking the response body", async () => {

@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Check, CircleHelp, DoorOpen, Heart, LoaderCircle, Search, Sparkles, Users, Wind, Armchair, Snowflake, Plus, Trash2, Download, Printer, Pencil, X, RefreshCw } from "lucide-react";
 import type { Delta, Guest, Household, Need, RepairResult, Rule, SolverProblem, SolverSolution, Tier } from "./api/types.js";
-import { acceptPlan, ApiError, apiErrorMessage, createEvent, listEvents, listPlans, listRepairs, loadEvent, repairSeating, savePlan, saveRepair, solveSeating, updateEvent, type SolverVariant, type StoredEvent, type StoredEventSummary, type StoredPlan, type StoredRepair } from "./api/client.js";
+import { acceptPlan, acceptRepair, ApiError, apiErrorMessage, createEvent, listEvents, listPlans, listRepairs, loadEvent, rejectRepair, repairSeating, savePlan, saveRepair, solveSeating, updateEvent, type SolverVariant, type StoredEvent, type StoredEventSummary, type StoredPlan, type StoredRepair } from "./api/client.js";
 import wedding from "../fixtures/wedding_400.json";
 import tiny from "../fixtures/tiny_feasible.json";
 
@@ -65,6 +65,8 @@ export default function App() {
   const [eventLoading, setEventLoading] = useState(false);
   const [eventError, setEventError] = useState("");
   const [repairHistory, setRepairHistory] = useState<StoredRepair[]>([]);
+  const [activeRepairId, setActiveRepairId] = useState("");
+  const [acceptanceNeedsReconciliation, setAcceptanceNeedsReconciliation] = useState(false);
   const [isCreatingEvent, setIsCreatingEvent] = useState(false);
   const [newEventName, setNewEventName] = useState("");
   const [newEventDate, setNewEventDate] = useState("2027-02-14");
@@ -84,6 +86,9 @@ export default function App() {
   }, [households, guests, query]);
   const chosenHousehold = households.find((household) => household.id === selectedHousehold);
   const chosenExplanation = selectedHousehold ? solution?.explanations?.[selectedHousehold] : undefined;
+  const activeProposal = repairHistory.find(
+    (repair) => repair.repairId === activeRepairId && repair.decision === "PENDING",
+  ) ?? null;
 
   useEffect(() => {
     let cancelled = false;
@@ -105,6 +110,9 @@ export default function App() {
         setWorkingProblem(event.problem);
         setPlans(savedPlans);
         setRepairHistory(savedRepairs);
+        const pendingRepair = savedRepairs.find((item) => item.decision === "PENDING");
+        setRepairResult(pendingRepair?.result ?? null);
+        setActiveRepairId(pendingRepair?.repairId ?? "");
         const accepted = acceptedPlanForProblem(savedPlans, event.problem);
         if (accepted) { setSolution(accepted.solution); setActivePlanId(accepted.id); }
         else { setSolution(null); setActivePlanId(""); }
@@ -160,10 +168,12 @@ export default function App() {
   }, [eventLoaded, localRevision, savedRevision]);
 
   function updateProblem(updated: SolverProblem) {
+    if (eventLoading || acceptanceNeedsReconciliation) return;
     setWorkingProblem(updated);
     markProblemDirty();
     setSolution(null);
     setRepairResult(null);
+    setActiveRepairId("");
   }
 
   function markProblemDirty() {
@@ -171,7 +181,7 @@ export default function App() {
   }
 
   async function switchEvent(eventId: string) {
-    if (saveState !== "saved" || busy || repairBusy || !eventId || eventId === activeEvent?.id) return;
+    if (eventLoading || acceptanceNeedsReconciliation || saveState !== "saved" || busy || repairBusy || !eventId || eventId === activeEvent?.id) return;
     const requestToken = ++eventLoadToken.current;
     setEventLoading(true);
     setEventError("");
@@ -182,6 +192,9 @@ export default function App() {
       if (requestToken !== eventLoadToken.current) return;
       setActiveEvent(event); setWorkingProblem(event.problem); setSolution(null); setRepairResult(null); setActivePlanId("");
       setPlans(savedPlans); setRepairHistory(savedRepairs);
+      const pendingRepair = savedRepairs.find((item) => item.decision === "PENDING");
+      setRepairResult(pendingRepair?.result ?? null);
+      setActiveRepairId(pendingRepair?.repairId ?? "");
       const accepted = acceptedPlanForProblem(savedPlans, event.problem);
       if (accepted) { setSolution(accepted.solution); setActivePlanId(accepted.id); }
       else { setSolution(null); setActivePlanId(""); }
@@ -196,7 +209,7 @@ export default function App() {
   }
 
   async function addEvent() {
-    if (saveState !== "saved" || eventLoading || busy || repairBusy) return;
+    if (saveState !== "saved" || eventLoading || acceptanceNeedsReconciliation || busy || repairBusy) return;
     setEventLoading(true); setEventError("");
     try {
       const event = await createEvent(newEventName.trim(), newEventDate || null, structuredClone(FIXTURES[fixture].problem));
@@ -205,6 +218,7 @@ export default function App() {
       ]);
       setEvents(currentEvents); setActiveEvent(event); setWorkingProblem(event.problem); setSolution(null);
       setRepairResult(null); setPlans(savedPlans); setRepairHistory(savedRepairs); setActivePlanId("");
+      setActiveRepairId("");
       setLocalRevision(0); localRevisionRef.current = 0; setSavedRevision(0); setSaveState("saved");
       setIsCreatingEvent(false); setNewEventName(""); setSaveError("");
     } catch (cause) { setEventError(apiErrorMessage(cause, "Event could not be created; current data remains available.")); }
@@ -221,6 +235,9 @@ export default function App() {
       ]);
       if (requestToken !== eventLoadToken.current) return;
       setActiveEvent(event); setWorkingProblem(event.problem); setPlans(savedPlans); setRepairHistory(savedRepairs);
+      const pendingRepair = savedRepairs.find((item) => item.decision === "PENDING");
+      setRepairResult(pendingRepair?.result ?? null);
+      setActiveRepairId(pendingRepair?.repairId ?? "");
       const accepted = acceptedPlanForProblem(savedPlans, event.problem);
       setSolution(accepted?.solution ?? null);
       setActivePlanId(accepted?.id ?? "");
@@ -241,18 +258,115 @@ export default function App() {
     setRepairResult(null);
   }
 
-  async function acceptCurrentPlan() {
-    if (!activeEvent || !activePlanId || !solution || !["optimal", "feasible"].includes(solution.status)) return;
+  async function reloadAfterUncertainAcceptance() {
+    const eventId = activeEventRef.current?.id;
+    if (!eventId) return;
+    const requestToken = ++eventLoadToken.current;
+    setEventLoading(true);
+    setEventError("");
     try {
-      const accepted = await acceptPlan(activeEvent.id, activePlanId);
+      const [event, savedPlans, savedRepairs, currentEvents] = await Promise.all([
+        loadEvent(eventId), listPlans(eventId), listRepairs(eventId), listEvents(),
+      ]);
+      if (requestToken !== eventLoadToken.current) return;
+      setEvents(currentEvents);
+      setActiveEvent(event);
+      setWorkingProblem(event.problem);
+      setPlans(savedPlans);
+      setRepairHistory(savedRepairs);
+      const pendingRepair = savedRepairs.find((item) => item.decision === "PENDING");
+      setRepairResult(pendingRepair?.result ?? null);
+      setActiveRepairId(pendingRepair?.repairId ?? "");
+      const accepted = acceptedPlanForProblem(savedPlans, event.problem);
+      setSolution(accepted?.solution ?? null);
+      setActivePlanId(accepted?.id ?? "");
+      setFixture(fixtureSelectionForProblem(event.problem));
+      setLocalRevision(0); localRevisionRef.current = 0; setSavedRevision(0);
+      setSaveState("saved"); setSaveError(""); setRepairError("");
+      setAcceptanceNeedsReconciliation(false);
+    } catch (cause) {
+      if (requestToken === eventLoadToken.current) {
+        setEventError(apiErrorMessage(cause, "The accepted state could not be reloaded."));
+      }
+    } finally {
+      if (requestToken === eventLoadToken.current) setEventLoading(false);
+    }
+  }
+
+  async function acceptCurrentPlan() {
+    if (eventLoading || acceptanceNeedsReconciliation || !activeEvent || !activePlanId || !solution || !["optimal", "feasible"].includes(solution.status)) return;
+    try {
+      const accepted = await acceptPlan(activeEvent.id, activePlanId, activeEvent.revision);
       setPlans((current) => current.map((plan) => ({ ...plan, accepted: plan.id === accepted.id })));
       setSaveError("");
     } catch (cause) {
-      setSaveError(apiErrorMessage(cause, "The plan could not be accepted; it remains available in this session."));
+      if (cause instanceof ApiError && ["committed", "network", "timeout"].includes(cause.kind)) {
+        setAcceptanceNeedsReconciliation(true);
+        setSaveError("");
+      } else {
+        setSaveError(apiErrorMessage(cause, "The plan could not be accepted; it remains available in this session."));
+      }
+    }
+  }
+
+  async function acceptRepairProposal(repair: StoredRepair) {
+    if (eventLoading || acceptanceNeedsReconciliation || !activeEvent || saveState !== "saved" || repair.decision !== "PENDING") return;
+    if (repair.sourceRevision !== activeEvent.revision) {
+      setRepairError("This proposal is stale because the event changed after it was created. Reject it and run a new repair.");
+      return;
+    }
+    if (!window.confirm("Accept this verified repair? It will update the event and accepted seating plan.")) return;
+    setRepairBusy(true);
+    setRepairError("");
+    try {
+      const accepted = await acceptRepair(activeEvent.id, repair.repairId, activeEvent.revision);
+      setActiveEvent(accepted.event);
+      setWorkingProblem(accepted.event.problem);
+      setSolution(accepted.plan.solution);
+      setActivePlanId(accepted.plan.id);
+      setPlans((current) => [accepted.plan, ...current
+        .filter((plan) => plan.id !== accepted.plan.id)
+        .map((plan) => ({ ...plan, accepted: false }))]
+        .sort((left, right) => right.version - left.version));
+      setRepairHistory((current) => current.map((item) => item.repairId === accepted.repair.repairId ? accepted.repair : item));
+      setRepairResult(null);
+      setActiveRepairId("");
+      setLocalRevision(0); localRevisionRef.current = 0; setSavedRevision(0);
+      setSaveState("saved"); setSaveError("");
+    } catch (cause) {
+      if (cause instanceof ApiError && ["committed", "network", "timeout"].includes(cause.kind)) {
+        setAcceptanceNeedsReconciliation(true);
+        setRepairError("");
+      } else {
+        setRepairError(apiErrorMessage(cause, "The repair could not be accepted."));
+      }
+    } finally {
+      setRepairBusy(false);
+    }
+  }
+
+  async function rejectRepairProposal(repair: StoredRepair) {
+    if (eventLoading || acceptanceNeedsReconciliation || !activeEvent || repair.decision !== "PENDING") return;
+    if (!window.confirm("Reject this repair proposal? The event and accepted plan will remain unchanged.")) return;
+    setRepairBusy(true);
+    setRepairError("");
+    try {
+      const rejected = await rejectRepair(activeEvent.id, repair.repairId);
+      setRepairHistory((current) => current.map((item) => item.repairId === rejected.repairId ? rejected : item));
+      if (activeRepairId === rejected.repairId) {
+        const nextPending = repairHistory.find((item) => item.repairId !== rejected.repairId && item.decision === "PENDING");
+        setActiveRepairId(nextPending?.repairId ?? "");
+        setRepairResult(nextPending?.result ?? null);
+      }
+    } catch (cause) {
+      setRepairError(apiErrorMessage(cause, "The repair could not be rejected; the event and accepted plan remain unchanged."));
+    } finally {
+      setRepairBusy(false);
     }
   }
 
   async function runSolver() {
+    if (eventLoading || acceptanceNeedsReconciliation) return;
     const inputRevision = localRevisionRef.current;
     const inputEventId = activeEvent?.id ?? null;
     const inputProblem = structuredClone(problem);
@@ -283,6 +397,7 @@ export default function App() {
   }
 
   function changeFixture(value: FixtureChoice) {
+    if (eventLoading || acceptanceNeedsReconciliation) return;
     if (JSON.stringify(problem) !== JSON.stringify(FIXTURES[value].problem)
       && !window.confirm("Replace this event’s guests, households, tables and rules with the selected demo fixture?")) return;
     setFixture(value);
@@ -290,11 +405,12 @@ export default function App() {
     markProblemDirty();
     setSolution(null);
     setRepairResult(null);
+    setActiveRepairId("");
     setError("");
     setSelectedHousehold("");
   }
 
-  const workspaceBusy = eventLoading || saveState !== "saved" || busy || repairBusy;
+  const workspaceBusy = eventLoading || acceptanceNeedsReconciliation || saveState !== "saved" || busy || repairBusy;
   const saveLabel: Record<SaveState, string> = {
     loading: "Loading saved data…", saved: "Saved to local database", dirty: "Unsaved changes",
     saving: "Saving changes…", error: "Save failed", conflict: "Save conflict",
@@ -311,7 +427,7 @@ export default function App() {
         <div className="event-card"><span className="eyebrow">YOUR CELEBRATION</span><strong>{activeEvent?.name ?? "Loading events…"}</strong><span>{activeEvent?.date ?? "Local event workspace"}</span><span className="event-dot"><i /> {saveLabel[saveState]}</span></div>
         <span className="eyebrow nav-label">WORKSPACE</span>
         <nav aria-label="Main navigation">
-          {NAV.map((item, index) => <button key={item.id} className={`nav-item ${page === item.id ? "active" : ""}`} onClick={() => setPage(item.id)}><span className="nav-number">0{index + 1}</span>{item.label}{item.id === "plan" && solution?.status === "optimal" && <Check size={15} className="nav-check" />}</button>)}
+          {NAV.map((item, index) => <button key={item.id} disabled={eventLoading || acceptanceNeedsReconciliation} className={`nav-item ${page === item.id ? "active" : ""}`} onClick={() => setPage(item.id)}><span className="nav-number">0{index + 1}</span>{item.label}{item.id === "plan" && solution?.status === "optimal" && <Check size={15} className="nav-check" />}</button>)}
         </nav>
         <div className="sidebar-bottom"><div className="planner-avatar">P</div><div><strong>Planner workspace</strong><span>Demo mode</span></div><CircleHelp size={18} /></div>
       </aside>
@@ -319,13 +435,14 @@ export default function App() {
       <main className="main-area">
         <header className="topbar"><div className="breadcrumbs">Events <span>/</span> {activeEvent?.name ?? "Workspace"} <span>/</span> <b>{NAV.find((item) => item.id === page)?.label}</b></div><div className="topbar-actions"><span className="save-state" role="status">{saveLabel[saveState]}</span>{saveState === "error" && activeEvent && <button className="text-button" onClick={() => setSaveRetry((attempt) => attempt + 1)}>Retry save</button>}{saveState === "conflict" && <button className="text-button" onClick={() => void reloadEventAfterConflict()}>Reload saved version</button>}<button className="avatar-button" aria-label="Planner profile">P</button></div></header>
         <div className="page-wrap" aria-busy={eventLoading}>
+          {eventLoading && <div className="workspace-loading" role="status"><LoaderCircle size={18} className="spin" /> Opening event…</div>}
+          {acceptanceNeedsReconciliation && <div className="inline-error" role="alert">An acceptance may have committed, but the result was not confirmed. Reload the latest event and repair history before trying another acceptance.<button className="text-button" onClick={() => void reloadAfterUncertainAcceptance()}>Reload accepted state</button></div>}
+          <fieldset className="workspace-lock" disabled={eventLoading || acceptanceNeedsReconciliation}>
           <section className="page-heading"><div><span className="eyebrow">THE CELEBRATION · {activeEvent?.date ?? "LOCAL WORKSPACE"}</span><h1>{pageTitle[page]}</h1><p>Make room for the moments and people that matter most.</p></div><div className="workspace-controls"><label>Wedding event<select aria-label="Wedding event" value={activeEvent?.id ?? ""} disabled={workspaceBusy} onChange={(event) => void switchEvent(event.target.value)}>{events.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><button className="secondary-button" disabled={workspaceBusy} onClick={() => setIsCreatingEvent((current) => !current)}>New event</button><label className="fixture-select">Demo fixture<select value={fixtureForProblem(problem) === "custom" ? "custom" : fixture} disabled={workspaceBusy} onChange={(event) => { if (event.target.value !== "custom") changeFixture(event.target.value as FixtureChoice); }}><option value="custom" disabled>Current event data · custom</option><option value="wedding">{FIXTURES.wedding.label}</option><option value="tiny">{FIXTURES.tiny.label}</option></select></label></div></section>
 
           {isCreatingEvent && <form className="event-create-form" onSubmit={(event) => { event.preventDefault(); void addEvent(); }}><label>Event name<input required value={newEventName} onChange={(event) => setNewEventName(event.target.value)} /></label><label>Date<input type="date" value={newEventDate} onChange={(event) => setNewEventDate(event.target.value)} /></label><button className="primary-button" type="submit">Create event from selected fixture</button></form>}
           {eventError && <div className="inline-error" role="alert">{eventError}</div>}
           {saveError && <div className="inline-error" role="alert">{saveError} Your current in-memory changes remain available.{saveState === "error" && activeEvent && <button className="text-button" onClick={() => setSaveRetry((attempt) => attempt + 1)}>Retry save</button>}{saveState === "conflict" && <button className="text-button" onClick={() => void reloadEventAfterConflict()}>Reload saved version</button>}</div>}
-          {eventLoading && <div className="workspace-loading" role="status"><LoaderCircle size={18} className="spin" /> Opening event…</div>}
-
           {page === "overview" && <Overview problem={problem} onNavigate={setPage} onSolve={runSolver} />}
           {page === "guests" && <GuestOverview problem={problem} households={visibleHouseholds} query={query} onQuery={setQuery} onChange={updateProblem} />}
           {page === "rules" && <RuleManager problem={problem} onChange={updateProblem} />}
@@ -340,36 +457,37 @@ export default function App() {
               {solution.metrics && <Metrics metrics={solution.metrics} />}
               {(solution.status === "optimal" || solution.status === "feasible") && <div className="result-grid"><div className="table-results"><div className="section-head"><div><span className="eyebrow">THE HALL</span><h3>Household placements</h3></div><span className="subtle">Choose a household to see why</span></div><HallMap tables={tables} households={households} solution={solution} selected={selectedHousehold} onSelect={setSelectedHousehold} /></div><aside className="explain-card"><span className="eyebrow">A CLOSER LOOK</span><label className="explain-select">Household<select aria-label="Choose household to explain" value={selectedHousehold} onChange={(event) => setSelectedHousehold(event.target.value)}><option value="">Choose a household</option>{households.filter((household) => solution.assignments[household.id]).map((household) => <option key={household.id} value={household.id}>{household.name}</option>)}</select></label>{chosenHousehold && chosenExplanation ? <><h3>{chosenHousehold.name}</h3><p>Placed at <b>{chosenExplanation.table}</b> · warmth rank {chosenExplanation.warmthRank}</p><div className="explain-list"><span>Why not a warmer table?</span>{chosenExplanation.whyNotBetter.length ? chosenExplanation.whyNotBetter.map((entry) => <div key={`${entry.table}-${entry.blockedBy}`}><b>{entry.table}</b><span>{entry.blockedBy}</span></div>) : <p>No warmer eligible table with room was available.</p>}</div></> : <p className="helper-copy">Choose a household placement to see its table and the constraints that shaped it.</p>}</aside></div>}
               {(solution.status === "infeasible" || solution.status === "error") && solution.diagnostics && <div className="diagnosis-card"><span className="eyebrow">PLANNER GUIDANCE</span><h3>What to review</h3>{solution.diagnostics.reasons.map((reason) => <p key={reason}>{reason}</p>)}{solution.diagnostics.suggestions.map((suggestion) => <div key={suggestion} className="suggestion"><ArrowRight size={16} />{suggestion}</div>)}</div>}
-              {(solution.status === "optimal" || solution.status === "feasible") && <RepairPanel problem={problem} solution={solution} busy={repairBusy} error={repairError} result={repairResult} onSubmit={async (delta) => {
+              {(solution.status === "optimal" || solution.status === "feasible") && <RepairPanel problem={problem} solution={solution} busy={repairBusy || acceptanceNeedsReconciliation} error={repairError} result={repairResult} proposal={activeProposal} canAccept={saveState === "saved" && !eventLoading && !acceptanceNeedsReconciliation} currentRevision={activeEvent?.revision ?? 0} onAccept={() => activeProposal && void acceptRepairProposal(activeProposal)} onReject={() => activeProposal && void rejectRepairProposal(activeProposal)} onSubmit={async (delta) => {
+                if (eventLoading || acceptanceNeedsReconciliation) return;
                 const repairEvent = activeEvent;
-                const previousPlanId = activePlanId || undefined;
+                const basePlan = plans.find((plan) => plan.id === activePlanId && plan.accepted);
+                if (!repairEvent || !basePlan) {
+                  setRepairError("Accept the current seating plan before creating a repair proposal.");
+                  return;
+                }
+                const previousPlanId = basePlan.id;
                 setRepairBusy(true); setRepairError("");
                 try {
                   const result = await repairSeating(problem, solution, delta);
-                  setRepairResult(result);
-                  let resultPlanId: string | undefined;
-                  if (result.status === "PROPOSED" && repairEvent) {
-                    const savedPlan = await savePlan(repairEvent.id, result.problem, result.solution);
-                    resultPlanId = savedPlan.id;
-                    setPlans(await listPlans(repairEvent.id));
-                    setActivePlanId(savedPlan.id);
-                    setWorkingProblem(result.problem); markProblemDirty(); setSolution(result.solution);
-                  } else if (result.status === "PROPOSED") {
-                    setWorkingProblem(result.problem); markProblemDirty(); setSolution(result.solution);
-                  }
                   if (repairEvent) {
-                    const savedRepair = await saveRepair(repairEvent.id, delta, result, previousPlanId, resultPlanId);
+                    const savedRepair = await saveRepair(
+                      repairEvent.id, delta, result, previousPlanId, repairEvent.revision,
+                    );
                     setRepairHistory((current) => [savedRepair, ...current.filter((item) => item.repairId !== savedRepair.repairId)]);
+                    setActiveRepairId(savedRepair.decision === "PENDING" ? savedRepair.repairId : "");
+                  } else {
+                    setActiveRepairId("");
                   }
+                  setRepairResult(result);
                 } catch (cause) {
                   setRepairError(apiErrorMessage(cause, "Repair request failed."));
-                  setSaveError(apiErrorMessage(cause, "Repair history or plan could not be saved."));
                 } finally { setRepairBusy(false); }
               }} />}
             </>}
           </section>}
-          {page === "repairs" && <RepairHistory repairs={repairHistory} />}
+          {page === "repairs" && <RepairHistory repairs={repairHistory} currentRevision={activeEvent?.revision ?? 0} canAccept={saveState === "saved" && !eventLoading && !acceptanceNeedsReconciliation} busy={repairBusy || acceptanceNeedsReconciliation} onAccept={(repair) => void acceptRepairProposal(repair)} onReject={(repair) => void rejectRepairProposal(repair)} />}
           <footer className="page-footer"><span>Made with care for the people around your table.</span><span>Shaadi Seating Studio · Local demo</span></footer>
+          </fieldset>
         </div>
       </main>
     </div>
@@ -389,18 +507,28 @@ function Overview({ problem, onNavigate, onSolve }: { problem: BasicProblem; onN
 
 function Stat({ icon, label, value, note }: { icon: React.ReactNode; label: string; value: number; note: string }) { return <div className="stat-card"><span className="stat-icon">{icon}</span><span className="stat-label">{label}</span><strong>{value.toLocaleString()}</strong><span className="stat-note">{note}</span></div>; }
 
-function RepairHistory({ repairs }: { repairs: StoredRepair[] }) {
+function RepairHistory({ repairs, currentRevision, canAccept, busy, onAccept, onReject }: {
+  repairs: StoredRepair[];
+  currentRevision: number;
+  canAccept: boolean;
+  busy: boolean;
+  onAccept: (repair: StoredRepair) => void;
+  onReject: (repair: StoredRepair) => void;
+}) {
   return <section className="panel repair-history-page">
     <div className="section-head"><div><span className="eyebrow">LATE RSVP · CHANGE RECORD</span><h3>{repairs.length} saved repair{repairs.length === 1 ? "" : "s"}</h3></div></div>
     {!repairs.length && <div className="empty-inline">No repair history has been saved for this event.</div>}
     <div className="repair-history-list">{repairs.map((repair) => {
       const moved = repair.result.diff.moved;
       const names = new Map(repair.result.problem.households.map((household) => [household.id, household.name]));
+      const stale = repair.decision === "PENDING" && repair.sourceRevision !== currentRevision;
       return <article className="repair-history-item" key={repair.repairId}>
-        <header><div><b>{repair.delta.kind.replaceAll("_", " ")}</b><time dateTime={repair.createdAt}>{new Date(repair.createdAt).toLocaleString()}</time></div><span className={`repair-history-status status-${repair.result.status.toLowerCase()}`}>{repair.result.status}</span></header>
+        <header><div><b>{repair.delta.kind.replaceAll("_", " ")}</b><time dateTime={repair.createdAt}>{new Date(repair.createdAt).toLocaleString()}</time></div><span className={`repair-history-status status-${repair.decision.toLowerCase()}`}>{stale ? "STALE" : repair.decision === "NOT_APPLICABLE" ? repair.result.status : repair.decision}</span></header>
+        {repair.decision === "PENDING" && <div className="repair-proposal-actions"><span>{stale ? "The event changed since this proposal was created. Run a new repair before accepting it." : `Proposed from event revision ${repair.sourceRevision}. The active event and accepted plan are unchanged.`}</span><button className="primary-button" disabled={busy || !canAccept || stale} onClick={() => onAccept(repair)}>Accept proposal</button><button className="secondary-button" disabled={busy} onClick={() => onReject(repair)}>Reject proposal</button></div>}
         <p>{repair.result.summary}</p>
         <div className="repair-history-refs"><span>Previous plan: <code>{repair.planId ?? "Not recorded"}</code></span><span>Resulting plan: <code>{repair.resultPlanId ?? "No proposed plan"}</code></span></div>
         <div className="repair-history-moves"><b>Moved households ({moved.length})</b>{moved.length ? moved.map((move) => <div key={`${repair.repairId}-${move.householdId}`}><span>{names.get(move.householdId) ?? move.householdId}</span><strong>{move.from} → {move.to}</strong><small>{move.reason}</small></div>) : <span className="muted">No households moved.</span>}</div>
+        {repair.result.status === "PROPOSED" && <div className="repair-history-moves"><b>Proposed assignments ({Object.keys(repair.result.updatedAssignments).length})</b>{Object.entries(repair.result.updatedAssignments).map(([householdId, tableId]) => <div key={`${repair.repairId}-${householdId}`}><span>{names.get(householdId) ?? householdId}</span><strong>{tableId}</strong></div>)}</div>}
         {repair.result.solution.explanations && <div className="repair-history-explanations"><b>Solver explanations</b>{Object.entries(repair.result.solution.explanations).slice(0, 6).map(([householdId, explanation]) => <p key={householdId}>{names.get(householdId) ?? householdId}: table {explanation.table}, warmth rank {explanation.warmthRank}{explanation.whyNotBetter.length ? `; blocked alternatives: ${explanation.whyNotBetter.map((item) => `${item.table} (${item.blockedBy})`).join(", ")}` : ". No better eligible table had room."}</p>)}</div>}
       </article>;
     })}</div>
@@ -512,7 +640,19 @@ function RuleManager({ problem, onChange }: { problem: SolverProblem; onChange: 
   return <div className="rule-layout"><section className="panel"><span className="eyebrow">HARD SEATING RULES</span><h3>Keep important promises</h3><p className="helper-copy">These supported rules are sent unchanged to the solver. They are never relaxed to make a plan appear successful.</p><form className="editor-form rule-form" onSubmit={addRule}><label>Rule type<select value={kind} onChange={(event) => setKind(event.target.value as typeof kind)}><option value="separate">Keep guests separate</option><option value="together">Seat guests together</option><option value="avoid_table">Avoid a table</option></select></label><label>{kind === "avoid_table" ? "Guest" : "First guest"}<select value={a} onChange={(event) => setA(event.target.value)}><option value="">Choose guest</option>{problem.guests.map((guest) => <option key={guest.id} value={guest.id}>{guest.name} · {guest.id}</option>)}</select></label>{kind !== "avoid_table" && <label>Second guest<select value={b} onChange={(event) => setB(event.target.value)}><option value="">Choose guest</option>{problem.guests.map((guest) => <option key={guest.id} value={guest.id}>{guest.name} · {guest.id}</option>)}</select></label>}{kind === "separate" && <label>Minimum distance (metres)<input type="number" min="0" step="0.5" value={distance} onChange={(event) => setDistance(event.target.value)} /></label>}{kind === "avoid_table" && <label>Table to avoid<select value={tableId} onChange={(event) => setTableId(event.target.value)}><option value="">Choose table</option>{problem.tables.map((table) => <option key={table.id} value={table.id}>{table.label}</option>)}</select></label>}{message && <span role="status">{message}</span>}<button className="primary-button"><Plus size={15} /> Add hard rule</button></form></section><section className="panel"><span className="eyebrow">CURRENT RULES</span><h3>{problem.rules.length} rules in this plan</h3><div className="rule-list">{problem.rules.map((rule) => <div key={rule.id}><span className="rule-type">{rule.kind.replace("_", " ")}</span><b>{describeRule(problem, rule)}</b><button className="icon-button" aria-label={`Remove rule ${rule.id}`} onClick={() => onChange({ ...problem, rules: problem.rules.filter((item) => item.id !== rule.id) })}><Trash2 size={14} /></button></div>)}{!problem.rules.length && <p className="muted">No rules have been added.</p>}</div><div className="access-note"><Armchair size={17} /><span><b>Accessible seating</b> is enforced from guest wheelchair needs and each table’s accessible flag and bay count. Mark the need on a guest in Guest list.</span></div></section></div>;
 }
 
-function RepairPanel({ problem, solution, busy, error, result, onSubmit }: { problem: SolverProblem; solution: SolverSolution; busy: boolean; error: string; result: RepairResult | null; onSubmit: (delta: Delta) => Promise<void> }) {
+function RepairPanel({ problem, solution, busy, error, result, proposal, canAccept, currentRevision, onAccept, onReject, onSubmit }: {
+  problem: SolverProblem;
+  solution: SolverSolution;
+  busy: boolean;
+  error: string;
+  result: RepairResult | null;
+  proposal: StoredRepair | null;
+  canAccept: boolean;
+  currentRevision: number;
+  onAccept: () => void;
+  onReject: () => void;
+  onSubmit: (delta: Delta) => Promise<void>;
+}) {
   const [mode, setMode] = useState<"add_household" | "cancel_guest" | "cancel_household">("add_household");
   const [name, setName] = useState(""); const [guestNames, setGuestNames] = useState(""); const [targetHousehold, setTargetHousehold] = useState("");
   const [side, setSide] = useState<Household["side"]>("both"); const [tier, setTier] = useState<Tier>("normal"); const [needs, setNeeds] = useState<Need[]>([]); const [formError, setFormError] = useState("");
@@ -538,7 +678,34 @@ function RepairPanel({ problem, solution, busy, error, result, onSubmit }: { pro
     const delta: Delta = { kind: "add_household", payload: { household, guests }, receivedAt };
     void onSubmit(delta);
   }
-  return <section className="repair-card"><div className="section-head"><div><span className="eyebrow">LATE RSVP · INCREMENTAL REPAIR</span><h3>Make room for a change</h3></div><RefreshCw size={17} className="muted" /></div><p className="helper-copy">Repair starts from the verified seating result and keeps critical and pinned placements protected.</p><div className="repair-mode"><button className={mode === "add_household" ? "selected" : ""} onClick={() => { setMode("add_household"); setTargetHousehold(""); }}>Add late household</button><button className={mode === "cancel_guest" ? "selected" : ""} onClick={() => { setMode("cancel_guest"); setTargetHousehold(""); }}>Remove cancelled guest</button><button className={mode === "cancel_household" ? "selected" : ""} onClick={() => { setMode("cancel_household"); setTargetHousehold(""); }}>Cancel household</button></div><form className="repair-form" onSubmit={submit}>{mode === "cancel_household" ? <label>Household to cancel<select value={targetHousehold} onChange={(event) => setTargetHousehold(event.target.value)}><option value="">Choose household</option>{problem.households.map((household) => <option key={household.id} value={household.id}>{household.name} · {household.guestIds.length} guests</option>)}</select></label> : mode === "cancel_guest" ? <label>Guest to remove<select value={targetHousehold} onChange={(event) => setTargetHousehold(event.target.value)}><option value="">Choose guest</option>{problem.guests.map((guest) => <option key={guest.id} value={guest.id}>{guest.name} · {problem.households.find((household) => household.id === guest.householdId)?.name}</option>)}</select></label> : <><label>Household name<input value={name} onChange={(event) => setName(event.target.value)} placeholder="Late RSVP household" /></label><label>Guest names <small>Separate names with commas</small><textarea value={guestNames} onChange={(event) => setGuestNames(event.target.value)} placeholder="Guest one, Guest two" /></label><div className="form-row"><label>Side<select value={side} onChange={(event) => setSide(event.target.value as Household["side"])}><option value="bride">Bride</option><option value="groom">Groom</option><option value="both">Both</option></select></label><label>Priority<select value={tier} onChange={(event) => setTier(event.target.value as Tier)}><option value="critical">Critical</option><option value="high">High</option><option value="normal">Normal</option></select></label></div><NeedPicker needs={needs} onChange={setNeeds} /></>}{formError && <span role="alert">{formError}</span>}<button className="primary-button" disabled={busy || solution.status === "error" || solution.status === "infeasible"}>{busy ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />}{busy ? "Repairing plan…" : "Submit repair"}</button></form>{error && <div className="inline-error" role="alert">Repair error: {error}</div>}{result && <div className={`repair-result ${result.status === "PROPOSED" ? "" : "repair-failed"}`} role="status"><b>{result.status === "PROPOSED" ? "Repair proposed" : result.status === "INFEASIBLE" ? "Repair is infeasible" : "Solver could not confirm repair"}</b><p>{result.summary}</p>{result.status === "PROPOSED" && <><p>{result.diff.moves} household moves · {result.guestsAffected} guests affected · tier {result.diff.tier}</p>{result.diff.moved.map((move) => <div key={move.householdId} className="move-row"><span>{problem.households.find((household) => household.id === move.householdId)?.name ?? move.householdId}</span><b>{move.from} → {move.to}</b><small>{move.reason}</small></div>)}</>}{result.status !== "PROPOSED" && <p>{result.solution.status === "error" ? "This is a solver error or timeout, not proven infeasibility." : "No hard constraint was relaxed."}</p>}</div>}</section>;
+  const proposalIsStale = proposal !== null && proposal.sourceRevision !== currentRevision;
+  return <section className="repair-card">
+    <div className="section-head"><div><span className="eyebrow">LATE RSVP · INCREMENTAL REPAIR</span><h3>Make room for a change</h3></div><RefreshCw size={17} className="muted" /></div>
+    <p className="helper-copy">Repair starts from the verified seating result and keeps critical and pinned placements protected.</p>
+    <div className="repair-mode">
+      <button className={mode === "add_household" ? "selected" : ""} onClick={() => { setMode("add_household"); setTargetHousehold(""); }}>Add late household</button>
+      <button className={mode === "cancel_guest" ? "selected" : ""} onClick={() => { setMode("cancel_guest"); setTargetHousehold(""); }}>Remove cancelled guest</button>
+      <button className={mode === "cancel_household" ? "selected" : ""} onClick={() => { setMode("cancel_household"); setTargetHousehold(""); }}>Cancel household</button>
+    </div>
+    <form className="repair-form" onSubmit={submit}>
+      {mode === "cancel_household" ? <label>Household to cancel<select value={targetHousehold} onChange={(event) => setTargetHousehold(event.target.value)}><option value="">Choose household</option>{problem.households.map((household) => <option key={household.id} value={household.id}>{household.name} · {household.guestIds.length} guests</option>)}</select></label> : mode === "cancel_guest" ? <label>Guest to remove<select value={targetHousehold} onChange={(event) => setTargetHousehold(event.target.value)}><option value="">Choose guest</option>{problem.guests.map((guest) => <option key={guest.id} value={guest.id}>{guest.name} · {problem.households.find((household) => household.id === guest.householdId)?.name}</option>)}</select></label> : <><label>Household name<input value={name} onChange={(event) => setName(event.target.value)} placeholder="Late RSVP household" /></label><label>Guest names <small>Separate names with commas</small><textarea value={guestNames} onChange={(event) => setGuestNames(event.target.value)} placeholder="Guest one, Guest two" /></label><div className="form-row"><label>Side<select value={side} onChange={(event) => setSide(event.target.value as Household["side"])}><option value="bride">Bride</option><option value="groom">Groom</option><option value="both">Both</option></select></label><label>Priority<select value={tier} onChange={(event) => setTier(event.target.value as Tier)}><option value="critical">Critical</option><option value="high">High</option><option value="normal">Normal</option></select></label></div><NeedPicker needs={needs} onChange={setNeeds} /></>}
+      {formError && <span role="alert">{formError}</span>}
+      <button className="primary-button" disabled={busy || solution.status === "error" || solution.status === "infeasible"}>{busy ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />}{busy ? "Repairing plan…" : "Submit repair"}</button>
+    </form>
+    {error && <div className="inline-error" role="alert">Repair error: {error}</div>}
+    {result && <div className={`repair-result ${result.status === "PROPOSED" ? "" : "repair-failed"}`} role="status">
+      <b>{result.status === "PROPOSED" ? "Repair proposed" : result.status === "INFEASIBLE" ? "Repair is infeasible" : "Solver could not confirm repair"}</b>
+      <p>{result.summary}</p>
+      {result.status === "PROPOSED" && <>
+        <p>{result.diff.moves} household moves · {result.guestsAffected} guests affected · tier {result.diff.tier}</p>
+        {result.diff.moved.map((move) => <div key={move.householdId} className="move-row"><span>{result.problem.households.find((household) => household.id === move.householdId)?.name ?? move.householdId}</span><b>{move.from} → {move.to}</b><small>{move.reason}</small></div>)}
+        <div className="repair-history-moves"><b>Proposed assignments ({Object.keys(result.updatedAssignments).length})</b>{Object.entries(result.updatedAssignments).map(([householdId, tableId]) => <div key={householdId}><span>{result.problem.households.find((household) => household.id === householdId)?.name ?? householdId}</span><strong>{tableId}</strong></div>)}</div>
+        {result.solution.explanations && <div className="repair-history-explanations"><b>Proposed placement explanations</b>{Object.entries(result.solution.explanations).slice(0, 6).map(([householdId, explanation]) => <p key={householdId}>{result.problem.households.find((household) => household.id === householdId)?.name ?? householdId}: table {explanation.table}, warmth rank {explanation.warmthRank}{explanation.whyNotBetter.length ? `; ${explanation.whyNotBetter.map((entry) => `${entry.table} (${entry.blockedBy})`).join(", ")}` : "; no better eligible table had room."}</p>)}</div>}
+        {proposal && <div className="repair-proposal-actions"><span>{proposalIsStale ? "The event changed after this proposal was created. Reject it and run a new repair." : "The active event and accepted plan are unchanged until you accept."}</span><button className="primary-button" disabled={busy || !canAccept || proposalIsStale} onClick={onAccept}>Accept proposal</button><button className="secondary-button" disabled={busy} onClick={onReject}>Reject proposal</button></div>}
+      </>}
+      {result.status !== "PROPOSED" && <p>{result.solution.status === "error" ? "This is a solver error or timeout, not proven infeasibility." : "No hard constraint was relaxed."}</p>}
+    </div>}
+  </section>;
 }
 
 function describeRule(problem: SolverProblem, rule: Rule): string {

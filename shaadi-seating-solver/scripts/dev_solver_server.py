@@ -15,7 +15,7 @@ sys.path.insert(0, str(solver_dir))
 
 from application import handle_json_request  # noqa: E402
 from seating.io import ValidationError  # noqa: E402
-from store import SQLiteRepository, StoreConflictError, StoreError  # noqa: E402
+from store import CommittedResponseError, SQLiteRepository, StoreConflictError, StoreError  # noqa: E402
 
 database_path = Path(os.environ.get("SHAADI_DB_PATH", repo_dir / ".local" / "shaadi.sqlite3"))
 repository = SQLiteRepository(database_path)
@@ -96,21 +96,53 @@ class SolverRequestHandler(BaseHTTPRequestHandler):
                 if not isinstance(problem, dict) or not isinstance(solution, dict):
                     self._send(400, {"error": {"code": "invalid_request"}})
                     return
-                plan = repository.save_plan(parts[1], problem, solution, accepted=body.get("accepted") is True)
+                accepted = body.get("accepted") is True
+                revision = body.get("revision")
+                if accepted and (
+                    isinstance(revision, bool) or not isinstance(revision, int) or revision < 1
+                ):
+                    self._send(400, {"error": {"code": "revision_required"}})
+                    return
+                plan = repository.save_plan(
+                    parts[1], problem, solution, accepted=accepted,
+                    expected_revision=revision if isinstance(revision, int) else None,
+                )
                 self._send(201 if plan else 404, {"plan": plan} if plan else {"error": {"code": "not_found"}})
             elif method == "POST" and len(parts) == 5 and parts[0] == "events" and parts[2] == "plans" and parts[4] == "accept":
-                plan = repository.accept_plan(parts[3])
+                revision = body.get("revision")
+                if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
+                    self._send(400, {"error": {"code": "revision_required"}})
+                    return
+                plan = repository.accept_plan(parts[1], parts[3], revision)
                 self._send(200 if plan else 404, {"plan": plan} if plan else {"error": {"code": "not_found"}})
             elif method == "POST" and len(parts) == 3 and parts[0] == "events" and parts[2] == "repairs":
                 delta, result = body.get("delta"), body.get("result")
                 if not isinstance(delta, dict) or not isinstance(result, dict):
                     self._send(400, {"error": {"code": "invalid_request"}})
                     return
+                source_revision = body.get("sourceRevision")
+                if isinstance(source_revision, bool) or not isinstance(source_revision, int) or source_revision < 1:
+                    self._send(400, {"error": {"code": "invalid_request"}})
+                    return
                 history = repository.save_repair(
                     parts[1], delta, result, self._optional_string(body.get("planId")),
-                    self._optional_string(body.get("resultPlanId")),
+                    self._optional_string(body.get("resultPlanId")), source_revision,
                 )
                 self._send(201 if history else 404, {"repair": history} if history else {"error": {"code": "not_found"}})
+            elif method == "POST" and len(parts) == 5 and parts[0] == "events" and parts[2] == "repairs":
+                repair_id, action = parts[3], parts[4]
+                if action == "accept":
+                    revision = body.get("revision")
+                    if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
+                        self._send(400, {"error": {"code": "invalid_request"}})
+                        return
+                    accepted = repository.accept_repair(parts[1], repair_id, revision)
+                    self._send(200 if accepted else 404, accepted or {"error": {"code": "not_found"}})
+                elif action == "reject":
+                    rejected = repository.reject_repair(parts[1], repair_id)
+                    self._send(200 if rejected else 404, {"repair": rejected} if rejected else {"error": {"code": "not_found"}})
+                else:
+                    self._send(404, {"error": {"code": "not_found"}})
             else:
                 self._send(404, {"error": {"code": "not_found"}})
         except (json.JSONDecodeError, UnicodeDecodeError):
@@ -121,7 +153,16 @@ class SolverRequestHandler(BaseHTTPRequestHandler):
                 for issue in error.issues
             ]}})
         except StoreConflictError:
-            self._send(409, {"error": {"code": "revision_conflict", "message": "The event changed in another save."}})
+            self._send(409, {"error": {
+                "code": "revision_conflict",
+                "message": "The event or current plan changed; reload the latest state before retrying.",
+            }})
+        except CommittedResponseError:
+            self._send(500, {"error": {
+                "code": "acceptance_committed_response_unavailable",
+                "message": "The acceptance committed, but its result could not be loaded. Reload the event before retrying.",
+                "committed": True,
+            }})
         except StoreError:
             self._send(500, {"error": {"code": "persistence_error", "message": "Local data could not be saved."}})
 

@@ -12,9 +12,14 @@ const optimalResponse = {
   diagnostics: null,
 };
 
+let delayedEventId = "";
+let releaseDelayedEventLoad: (() => void) | undefined;
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  delayedEventId = "";
+  releaseDelayedEventLoad = undefined;
 });
 
 function installFetchMock(solverResponses: unknown[] = []) {
@@ -31,6 +36,25 @@ function installFetchMock(solverResponses: unknown[] = []) {
       if (response instanceof Error) return Promise.reject(response);
       if (body.operation === "repair") {
         const problem = [...events.values()][0]?.problem;
+        if (response === "proposal" && problem && typeof problem === "object") {
+          const candidate = structuredClone(problem) as {
+            households: Array<{ id: string; name: string; guestIds: string[]; side: string; tier: string; size: number; seatCost: number }>;
+            guests: Array<{ id: string; name: string; householdId: string; needs: string[] }>;
+            tables: Array<{ id: string }>;
+          };
+          const householdId = "H_PROPOSAL_TEST";
+          const guestId = "G_PROPOSAL_TEST";
+          candidate.households.push({ id: householdId, name: "Late family", guestIds: [guestId], side: "both", tier: "normal", size: 1, seatCost: 1 });
+          candidate.guests.push({ id: guestId, name: "Late guest", householdId, needs: [] });
+          const tableId = candidate.tables[0]?.id ?? "T01";
+          return reply({
+            status: "PROPOSED", problem: candidate,
+            solution: { ...optimalResponse, assignments: { [householdId]: tableId }, explanations: { [householdId]: { table: tableId, warmthRank: 1, whyNotBetter: [] } } },
+            diff: { moved: [], added: [householdId], removed: [], metricsDelta: { avgWarmth: 0, minWarmthNormal: 0 }, moves: 0, tier: 0 },
+            previousAssignments: {}, updatedAssignments: { [householdId]: tableId }, guestsAffected: 1,
+            deactivatedRuleIds: [], summary: "Late household added as a proposal.",
+          });
+        }
         const solution = { status: "infeasible", engine: "cpsat", seed: 42, assignments: {}, metrics: null, explanations: null, diagnostics: null };
         return reply({ status: "INFEASIBLE", problem, solution, diff: { moved: [], added: [], removed: [], metricsDelta: { avgWarmth: 0, minWarmthNormal: 0 }, moves: 0, tier: 0 }, previousAssignments: {}, updatedAssignments: {}, guestsAffected: 0, deactivatedRuleIds: [], summary: "No valid repair." });
       }
@@ -46,7 +70,16 @@ function installFetchMock(solverResponses: unknown[] = []) {
       return reply({ event });
     }
     const eventMatch = url.match(/^\/events\/([^/]+)$/);
-    if (eventMatch && method === "GET") return reply({ event: events.get(decodeURIComponent(eventMatch[1])) });
+    if (eventMatch && method === "GET") {
+      const eventId = decodeURIComponent(eventMatch[1]);
+      const response = reply({ event: events.get(eventId) });
+      if (eventId === delayedEventId) {
+        return new Promise((resolve) => {
+          releaseDelayedEventLoad = () => { delayedEventId = ""; resolve(response); };
+        });
+      }
+      return response;
+    }
     if (eventMatch && method === "PUT") {
       const id = decodeURIComponent(eventMatch[1]);
       const existing = events.get(id) ?? {};
@@ -66,19 +99,60 @@ function installFetchMock(solverResponses: unknown[] = []) {
       plans.set("plan-1", plan);
       return reply({ plan });
     }
-    if (url.endsWith("/accept")) {
-      const plan = plans.get("plan-1");
-      if (!plan) return reply({ error: { code: "missing_plan" } }, false);
+    const acceptPlanMatch = url.match(/^\/events\/([^/]+)\/plans\/([^/]+)\/accept$/);
+    if (acceptPlanMatch && method === "POST") {
+      const eventId = decodeURIComponent(acceptPlanMatch[1]);
+      const planId = decodeURIComponent(acceptPlanMatch[2]);
+      const body = JSON.parse(String(init?.body)) as { revision?: number };
+      const event = events.get(eventId);
+      const plan = plans.get(planId);
+      if (!event || !plan || plan.eventId !== eventId) return reply({ error: { code: "not_found" } }, false);
+      if (body.revision !== event.revision || JSON.stringify(plan.problem) !== JSON.stringify(event.problem)) {
+        return Promise.resolve({ ok: false, status: 409, text: async () => JSON.stringify({ error: { code: "revision_conflict" } }) });
+      }
+      for (const [id, item] of plans) if (item.eventId === eventId) plans.set(id, { ...item, accepted: false });
       const accepted = { ...plan, accepted: true };
-      plans.set("plan-1", accepted);
+      plans.set(planId, accepted);
       return reply({ plan: accepted });
     }
     if (repairMatch && method === "POST") {
       const eventId = decodeURIComponent(repairMatch[1]);
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      const historyItem = { repairId: "repair-1", eventId, planId: body.planId ?? null, resultPlanId: body.resultPlanId ?? null, delta: body.delta, result: body.result, createdAt: "2027-01-01T12:00:00Z" };
+      const result = body.result as { status?: string; problem?: unknown; solution?: { status?: string } };
+      const resultPlanId = result.status === "PROPOSED" ? "repair-plan-1" : null;
+      if (resultPlanId && result.solution) {
+        plans.set(resultPlanId, { id: resultPlanId, eventId, version: plans.size + 1, status: result.solution.status, accepted: false, problem: result.problem, solution: result.solution, createdAt: "2027-01-01T12:00:00Z" });
+      }
+      const historyItem = { repairId: "repair-1", eventId, planId: body.planId ?? null, resultPlanId, sourceRevision: body.sourceRevision, decision: resultPlanId ? "PENDING" : "NOT_APPLICABLE", delta: body.delta, result: body.result, createdAt: "2027-01-01T12:00:00Z" };
       repairs.set(eventId, [historyItem, ...(repairs.get(eventId) ?? [])]);
       return reply({ repair: historyItem });
+    }
+    const repairActionMatch = url.match(/^\/events\/([^/]+)\/repairs\/([^/]+)\/(accept|reject)$/);
+    if (repairActionMatch && method === "POST") {
+      const eventId = decodeURIComponent(repairActionMatch[1]);
+      const repairId = decodeURIComponent(repairActionMatch[2]);
+      const history = repairs.get(eventId) ?? [];
+      const historyItem = history.find((item) => item.repairId === repairId);
+      if (!historyItem || historyItem.decision !== "PENDING") return reply({ error: { code: "invalid_state" } }, false);
+      if (repairActionMatch[3] === "reject") {
+        const rejected = { ...historyItem, decision: "REJECTED" };
+        repairs.set(eventId, history.map((item) => item.repairId === repairId ? rejected : item));
+        return reply({ repair: rejected });
+      }
+      const body = JSON.parse(String(init?.body)) as { revision?: number };
+      const event = events.get(eventId);
+      const plan = plans.get(String(historyItem.resultPlanId));
+      if (!event || body.revision !== event.revision || body.revision !== historyItem.sourceRevision || !plan) {
+        return Promise.resolve({ ok: false, status: 409, text: async () => JSON.stringify({ error: { code: "revision_conflict" } }) });
+      }
+      for (const [id, item] of plans) if (item.eventId === eventId) plans.set(id, { ...item, accepted: false });
+      const acceptedPlan = { ...plan, accepted: true };
+      plans.set(String(historyItem.resultPlanId), acceptedPlan);
+      const updatedEvent = { ...event, problem: plan.problem, revision: Number(event.revision) + 1, latestAcceptedPlan: acceptedPlan };
+      events.set(eventId, updatedEvent);
+      const acceptedRepair = { ...historyItem, decision: "ACCEPTED" };
+      repairs.set(eventId, history.map((item) => item.repairId === repairId ? acceptedRepair : item));
+      return reply({ event: updatedEvent, plan: acceptedPlan, repair: acceptedRepair });
     }
     return reply({ error: { code: "unexpected_test_request" } }, false);
   });
@@ -91,6 +165,27 @@ async function renderWorkspace() {
   const view = render(<App />);
   await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Saved to local database"));
   return view;
+}
+
+async function createSecondEvent(): Promise<string> {
+  fireEvent.click(screen.getByRole("button", { name: "New event" }));
+  fireEvent.change(screen.getByLabelText("Event name"), { target: { value: "Second wedding" } });
+  fireEvent.click(screen.getByRole("button", { name: "Create event from selected fixture" }));
+  const eventSelect = screen.getByLabelText("Wedding event") as HTMLSelectElement;
+  await waitFor(() => expect(eventSelect.options.length).toBe(2));
+  return [...eventSelect.options].map((option) => option.value).find((id) => id !== eventSelect.value) as string;
+}
+
+async function holdEventSwitch(targetEventId: string): Promise<void> {
+  delayedEventId = targetEventId;
+  fireEvent.change(screen.getByLabelText("Wedding event"), { target: { value: targetEventId } });
+  await waitFor(() => expect(releaseDelayedEventLoad).toBeTypeOf("function"));
+  expect(screen.getByText("Opening event…")).toBeTruthy();
+}
+
+async function acceptDisplayedPlan(): Promise<void> {
+  fireEvent.click(screen.getByRole("button", { name: "Accept this plan" }));
+  await waitFor(() => expect(screen.getByLabelText("Saved seating plans").textContent).toContain("accepted"));
 }
 
 describe("seating planner", () => {
@@ -138,6 +233,39 @@ describe("seating planner", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api", expect.objectContaining({ method: "POST" }));
   });
 
+  it("reconciles an acceptance response failure without retrying acceptance", async () => {
+    const fetchMock = installFetchMock([optimalResponse]);
+    const normalFetch = fetchMock.getMockImplementation();
+    await renderWorkspace();
+    fireEvent.click(screen.getByRole("button", { name: /seating plan/i }));
+    fireEvent.click(screen.getByRole("button", { name: /create seating plan/i }));
+    expect(await screen.findByText("A valid seating plan is ready")).toBeTruthy();
+
+    fetchMock.mockImplementationOnce(async (input, init) => {
+      const response = await normalFetch?.(input, init);
+      if (String(input).endsWith("/accept")) {
+        return {
+          ok: false, status: 500,
+          text: async () => JSON.stringify({ error: {
+            code: "acceptance_committed_response_unavailable",
+            message: "The acceptance committed, but its result could not be loaded.",
+            committed: true,
+          } }),
+        };
+      }
+      return response as Response;
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Accept this plan" }));
+    expect(await screen.findByText(/An acceptance may have committed/i)).toBeTruthy();
+    expect(document.querySelector("fieldset.workspace-lock")?.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Accept this plan" }));
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/accept"))).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Reload accepted state" }));
+    await waitFor(() => expect(screen.queryByText(/An acceptance may have committed/i)).toBeNull());
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/accept"))).toHaveLength(1);
+  });
+
   it("adds a guest into an existing household from the guest list", async () => {
     installFetchMock();
     await renderWorkspace();
@@ -182,10 +310,15 @@ describe("seating planner", () => {
     fireEvent.change(screen.getByLabelText("Second guest"), { target: { value: "G002" } });
     fireEvent.click(screen.getByRole("button", { name: /add hard rule/i }));
     expect(screen.getByText(/Rule added/)).toBeTruthy();
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url, init]) =>
+      String(url).startsWith("/events/") && init?.method === "PUT",
+    )).toBe(true));
+    await waitFor(() => expect(document.querySelector(".save-state")?.textContent).toBe("Saved to local database"));
 
     fireEvent.click(screen.getByRole("button", { name: /seating plan/i }));
     fireEvent.click(screen.getByRole("button", { name: /solve seating/i }));
     expect(await screen.findByText("A valid seating plan is ready")).toBeTruthy();
+    await acceptDisplayedPlan();
     fireEvent.change(screen.getByLabelText("Household name", { selector: "input" }), { target: { value: "Late RSVP" } });
     fireEvent.change(screen.getByPlaceholderText("Guest one, Guest two"), { target: { value: "Late guest" } });
     fireEvent.click(screen.getByRole("button", { name: "Submit repair" }));
@@ -195,6 +328,66 @@ describe("seating planner", () => {
     expect(await screen.findByText("1 saved repair")).toBeTruthy();
     expect(screen.getByText("No proposed plan")).toBeTruthy();
     expect(screen.getByText("No households moved.")).toBeTruthy();
+  });
+
+  it("keeps a repair proposal separate and rejection preserves the event", async () => {
+    const fetchMock = installFetchMock([optimalResponse, "proposal"]);
+    await renderWorkspace();
+    fireEvent.click(screen.getByRole("button", { name: /seating plan/i }));
+    fireEvent.click(screen.getByRole("button", { name: /solve seating/i }));
+    expect(await screen.findByText("A valid seating plan is ready")).toBeTruthy();
+    await acceptDisplayedPlan();
+    fireEvent.change(screen.getByLabelText("Household name", { selector: "input" }), { target: { value: "Late RSVP" } });
+    fireEvent.change(screen.getByPlaceholderText("Guest one, Guest two"), { target: { value: "Late guest" } });
+    fireEvent.click(screen.getByRole("button", { name: "Submit repair" }));
+    expect(await screen.findByText("Repair proposed")).toBeTruthy();
+    const putCalls = fetchMock.mock.calls.filter(([url, init]) => String(url).startsWith("/events/") && init?.method === "PUT");
+    expect(putCalls).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: /repair history/i }));
+    expect(await screen.findByText(/active event and accepted plan are unchanged/i)).toBeTruthy();
+    expect(screen.getByText("Proposed assignments (1)")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Reject proposal" }));
+    expect(await screen.findByText("REJECTED")).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/repairs/repair-1/reject"))).toBe(true);
+    expect(fetchMock.mock.calls.filter(([url, init]) => String(url).startsWith("/events/") && init?.method === "PUT")).toHaveLength(0);
+  });
+
+  it("requires an explicitly accepted base plan before submitting a repair", async () => {
+    const fetchMock = installFetchMock([optimalResponse, "proposal"]);
+    await renderWorkspace();
+    fireEvent.click(screen.getByRole("button", { name: /seating plan/i }));
+    fireEvent.click(screen.getByRole("button", { name: /solve seating/i }));
+    expect(await screen.findByText("A valid seating plan is ready")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Household name", { selector: "input" }), { target: { value: "Late RSVP" } });
+    fireEvent.change(screen.getByPlaceholderText("Guest one, Guest two"), { target: { value: "Late guest" } });
+    fireEvent.click(screen.getByRole("button", { name: "Submit repair" }));
+
+    expect(await screen.findByText(/Accept the current seating plan before creating a repair proposal/)).toBeTruthy();
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/api")).toHaveLength(1);
+    expect(fetchMock.mock.calls.filter(([url, init]) => String(url).includes("/repairs") && init?.method === "POST")).toHaveLength(0);
+  });
+
+  it("restores a pending proposal after refresh and accepts it explicitly", async () => {
+    const fetchMock = installFetchMock([optimalResponse, "proposal"]);
+    const view = await renderWorkspace();
+    fireEvent.click(screen.getByRole("button", { name: /seating plan/i }));
+    fireEvent.click(screen.getByRole("button", { name: /solve seating/i }));
+    expect(await screen.findByText("A valid seating plan is ready")).toBeTruthy();
+    await acceptDisplayedPlan();
+    fireEvent.change(screen.getByLabelText("Household name", { selector: "input" }), { target: { value: "Late RSVP" } });
+    fireEvent.change(screen.getByPlaceholderText("Guest one, Guest two"), { target: { value: "Late guest" } });
+    fireEvent.click(screen.getByRole("button", { name: "Submit repair" }));
+    expect(await screen.findByText("Repair proposed")).toBeTruthy();
+    view.unmount();
+
+    await renderWorkspace();
+    fireEvent.click(screen.getByRole("button", { name: /repair history/i }));
+    expect(await screen.findByText(/proposed from event revision 1/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Accept proposal" }));
+    expect(await screen.findByText("ACCEPTED")).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/repairs/repair-1/accept"))).toBe(true);
+    expect(screen.getAllByText(/Late family/).length).toBeGreaterThan(0);
   });
 
   it("blocks event switching while a change is dirty and retries a failed save", async () => {
@@ -207,6 +400,43 @@ describe("seating planner", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Retry save" })[0]);
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Saved to local database"));
     expect(screen.getByLabelText("Wedding event").hasAttribute("disabled")).toBe(false);
+  });
+
+  it("locks rule edits while another event is loading", async () => {
+    installFetchMock();
+    await renderWorkspace();
+    const otherEventId = await createSecondEvent();
+    fireEvent.click(screen.getByRole("button", { name: /seating rules/i }));
+    const originalRuleCount = screen.getByText(/rules in this plan/).textContent;
+    await holdEventSwitch(otherEventId);
+    expect(document.querySelector("fieldset.workspace-lock")?.hasAttribute("disabled")).toBe(true);
+    fireEvent.change(screen.getByLabelText("Rule type"), { target: { value: "together" } });
+    fireEvent.change(screen.getByLabelText("First guest"), { target: { value: "G001" } });
+    fireEvent.change(screen.getByLabelText("Second guest"), { target: { value: "G002" } });
+    fireEvent.click(screen.getByRole("button", { name: /add hard rule/i }));
+    releaseDelayedEventLoad?.();
+    await waitFor(() => expect(screen.queryByText("Opening event…")).toBeNull());
+    expect(screen.getByText(/rules in this plan/).textContent).toBe(originalRuleCount);
+  }, 10_000);
+
+  it("locks repair submission and event switching while another event is loading", async () => {
+    const fetchMock = installFetchMock([optimalResponse]);
+    await renderWorkspace();
+    const otherEventId = await createSecondEvent();
+    fireEvent.click(screen.getByRole("button", { name: /seating plan/i }));
+    fireEvent.click(screen.getByRole("button", { name: /create seating plan/i }));
+    expect(await screen.findByText("A valid seating plan is ready")).toBeTruthy();
+
+    const activeId = (screen.getByLabelText("Wedding event") as HTMLSelectElement).value;
+    await holdEventSwitch(otherEventId);
+    expect(document.querySelector("fieldset.workspace-lock")?.hasAttribute("disabled")).toBe(true);
+    expect(screen.getByLabelText("Wedding event").hasAttribute("disabled")).toBe(true);
+    const eventReadsBefore = fetchMock.mock.calls.filter(([url]) => /^\/events\/[^/]+$/.test(String(url))).length;
+    fireEvent.change(screen.getByLabelText("Wedding event"), { target: { value: activeId } });
+    expect(fetchMock.mock.calls.filter(([url]) => /^\/events\/[^/]+$/.test(String(url)))).toHaveLength(eventReadsBefore);
+    releaseDelayedEventLoad?.();
+    await waitFor(() => expect((screen.getByLabelText("Wedding event") as HTMLSelectElement).value).toBe(otherEventId));
+    expect(activeId).not.toBe(otherEventId);
   });
 
   it("does not restore an accepted plan for a problem that has since changed", async () => {

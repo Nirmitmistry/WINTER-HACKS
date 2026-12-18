@@ -55,6 +55,15 @@ Python worker, but neither implements authentication, durable jobs, cloud
 ownership, or persistence. No existing local endpoint should be exposed as a
 production API without the new authorization and job boundary.
 
+Cloud API v1 uses `PUT /v1/events/{eventId}` with `If-Match` to publish a complete
+event problem and metadata as one immutable revision. Individual guest,
+household, table and rule mutation routes are deferred; client forms submit a
+validated complete problem. Solve and repair job creation is asynchronous,
+requires `Idempotency-Key`, and returns a job ID for polling. A repair stays a
+separate candidate until explicit owner acceptance; acceptance re-verifies it and
+conditionally publishes the next revision and accepted-plan pointer together.
+See [the v1 API contract](CLOUD_API_CONTRACT.md).
+
 ## Components and responsibilities
 
 | Component | Responsibility |
@@ -128,9 +137,11 @@ carry opaque IDs, revision numbers, variant, and artifact references only.
 3. The API Lambda takes the actor ID from the validated `sub` claim, never from the
    request body. It checks that actor's ownership before reading or changing an
    event.
-4. A write supplies the expected event revision. The API validates the canonical
-   `Problem` using the same solver data model, derives `size` and `seatCost`, writes
-   a new immutable revision, and conditionally advances the event head.
+4. `PUT /v1/events/{eventId}` supplies the complete event metadata and canonical
+   `Problem` with `If-Match`. The API validates it using the same solver data
+   model, derives `size` and `seatCost`, writes a new immutable revision, and
+   conditionally advances the event head. Individual entity mutation routes are
+   deferred in v1.
 5. If the head changed since the client read it, the API returns `409
    revision_conflict`; it does not overwrite the newer revision.
 

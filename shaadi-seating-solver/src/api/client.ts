@@ -1,7 +1,7 @@
 import type { Delta, RepairResult, SolverProblem, SolverSolution } from "./types.js";
 
 export type SolverVariant = "balanced" | "warmth_first" | "affinity_first";
-export type ApiErrorKind = "validation" | "conflict" | "network" | "timeout" | "server" | "invalid_response" | "aborted";
+export type ApiErrorKind = "validation" | "conflict" | "network" | "timeout" | "server" | "committed" | "invalid_response" | "aborted";
 
 export class ApiError extends Error {
   constructor(
@@ -44,9 +44,17 @@ export interface StoredRepair {
   eventId: string;
   planId: string | null;
   resultPlanId: string | null;
+  sourceRevision: number | null;
+  decision: "PENDING" | "ACCEPTED" | "REJECTED" | "NOT_APPLICABLE" | "LEGACY";
   delta: Delta;
   result: RepairResult;
   createdAt: string;
+}
+
+export interface AcceptedRepair {
+  event: StoredEvent;
+  plan: StoredPlan;
+  repair: StoredRepair;
 }
 
 type Decoder<T> = (value: unknown) => T;
@@ -134,6 +142,8 @@ function decodeRepair(value: unknown): StoredRepair {
   if (!string(repair.repairId) || !string(repair.eventId)
     || !(repair.planId === null || string(repair.planId))
     || !(repair.resultPlanId === null || string(repair.resultPlanId)) || !string(repair.createdAt)
+    || !(repair.sourceRevision === null || (Number.isInteger(repair.sourceRevision) && (repair.sourceRevision as number) >= 1))
+    || !["PENDING", "ACCEPTED", "REJECTED", "NOT_APPLICABLE", "LEGACY"].includes(String(repair.decision))
     || !["PROPOSED", "INFEASIBLE", "ERROR"].includes(String(result.status))
     || !stringMap(result.previousAssignments) || !stringMap(result.updatedAssignments)
     || !records(diff.moved) || !Array.isArray(diff.added) || !diff.added.every(string)
@@ -158,7 +168,8 @@ function decodeRepair(value: unknown): StoredRepair {
     summary: result.summary,
   };
   return { repairId: repair.repairId, eventId: repair.eventId, planId: repair.planId,
-    resultPlanId: repair.resultPlanId, delta: repair.delta as unknown as Delta,
+    resultPlanId: repair.resultPlanId, sourceRevision: repair.sourceRevision as number | null,
+    decision: repair.decision as StoredRepair["decision"], delta: repair.delta as unknown as Delta,
     result: decodedResult, createdAt: repair.createdAt };
 }
 
@@ -184,6 +195,9 @@ function errorFromResponse(value: unknown, status: number): ApiError {
   }
   if (status === 409 || code === "revision_conflict") {
     return new ApiError("conflict", "This event changed in another save. Reload the latest version before continuing.", status, code);
+  }
+  if (code === "acceptance_committed_response_unavailable") {
+    return new ApiError("committed", message, status, code);
   }
   if (status === 400 || code === "validation_error" || code === "invalid_request") {
     return new ApiError("validation", message, status, code);
@@ -272,8 +286,8 @@ export async function savePlan(eventId: string, problem: SolverProblem, solution
     jsonBody({ problem, solution }));
 }
 
-export async function acceptPlan(eventId: string, planId: string): Promise<StoredPlan> {
-  return requestJSON(`/events/${encodeURIComponent(eventId)}/plans/${encodeURIComponent(planId)}/accept`, planFromEnvelope, jsonBody({}));
+export async function acceptPlan(eventId: string, planId: string, revision: number): Promise<StoredPlan> {
+  return requestJSON(`/events/${encodeURIComponent(eventId)}/plans/${encodeURIComponent(planId)}/accept`, planFromEnvelope, jsonBody({ revision }));
 }
 
 export async function listPlans(eventId: string): Promise<StoredPlan[]> {
@@ -284,15 +298,34 @@ export async function saveRepair(
   eventId: string,
   delta: Delta,
   result: RepairResult,
-  planId?: string,
-  resultPlanId?: string,
+  planId: string | undefined,
+  sourceRevision: number,
 ): Promise<StoredRepair> {
   return requestJSON(`/events/${encodeURIComponent(eventId)}/repairs`, repairFromEnvelope,
-    jsonBody({ delta, result, planId, resultPlanId: resultPlanId ?? null }));
+    jsonBody({ delta, result, planId, sourceRevision }));
 }
 
 export async function listRepairs(eventId: string): Promise<StoredRepair[]> {
   return requestJSON(`/events/${encodeURIComponent(eventId)}/repairs`, (value) => decodeList(value, "repairs", decodeRepair));
+}
+
+export async function acceptRepair(
+  eventId: string,
+  repairId: string,
+  revision: number,
+): Promise<AcceptedRepair> {
+  return requestJSON(`/events/${encodeURIComponent(eventId)}/repairs/${encodeURIComponent(repairId)}/accept`, (value) => {
+    const response = object(value, "accepted repair");
+    return {
+      event: decodeEvent(response.event),
+      plan: decodePlan(response.plan),
+      repair: decodeRepair(response.repair),
+    };
+  }, jsonBody({ revision }));
+}
+
+export async function rejectRepair(eventId: string, repairId: string): Promise<StoredRepair> {
+  return requestJSON(`/events/${encodeURIComponent(eventId)}/repairs/${encodeURIComponent(repairId)}/reject`, repairFromEnvelope, jsonBody({}));
 }
 
 export async function solveSeating(problem: SolverProblem, variant: SolverVariant, signal?: AbortSignal): Promise<SolverSolution> {
@@ -326,6 +359,7 @@ export function apiErrorMessage(cause: unknown, fallback: string): string {
   if (cause.kind === "timeout") return "The request timed out. The result was not confirmed; retry to check again.";
   if (cause.kind === "validation") return `The request needs correction: ${cause.message}`;
   if (cause.kind === "conflict") return cause.message;
+  if (cause.kind === "committed") return "Acceptance committed, but confirmation could not be loaded. Reload the event and repair history before retrying.";
   if (cause.kind === "invalid_response") return "The service returned an invalid response. Your current edits are still in memory.";
   if (cause.kind === "aborted") return "The request was cancelled.";
   return cause.message || fallback;

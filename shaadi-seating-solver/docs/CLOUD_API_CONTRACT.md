@@ -39,46 +39,29 @@ authorization review.
 - Solver statuses remain `optimal`, `feasible`, `infeasible`, `error`. The cloud job
   wrapper adds lifecycle statuses without changing those solver values.
 
-## Event endpoints
+## Event endpoints (v1)
 
 | Method and path | Purpose | Response |
 |---|---|---|
 | `POST /v1/events` | Create event from name/date and a complete canonical problem | `201` with event summary, `revision: 1`, and ETag |
 | `GET /v1/events` | List caller-owned event summaries, paginated | `200` |
 | `GET /v1/events/{eventId}` | Read event head and current problem revision | `200` with ETag |
-| `PUT /v1/events/{eventId}` | Update event metadata and complete canonical problem as one revision | `200` with new revision and ETag |
-| `PUT /v1/events/{eventId}/problem` | Validate and publish a complete revised problem (atomic edit boundary) | `200` with new revision and ETag |
+| `PUT /v1/events/{eventId}` | Update event metadata and the complete canonical problem as one immutable revision | `200` with new revision and ETag |
 | `GET /v1/events/{eventId}/revisions/{revision}` | Read an immutable historical revision | `200` |
 | `DELETE /v1/events/{eventId}` | Owner-only deletion request; mark event unavailable and queue purge under approved retention policy | `202` with deletion request ID |
 
-### Guest, household, table and rule endpoints
+`PUT /v1/events/{eventId}` is the sole event content-update primitive in v1. The body
+contains event metadata and a complete canonical `Problem`; `If-Match` is
+required. The service validates IDs, relationships and hard-rule references,
+derives fields such as household `size` and `seatCost`, and atomically publishes
+one new immutable revision. A stale precondition returns `409` without changing
+the event. This boundary prevents partial guest/household edits from exposing
+inconsistent membership or derived values.
 
-These resource routes are a REST view of the current revision. Every mutation
-requires `If-Match`; the service applies it to a copy of the complete current
-problem, validates all relationships and hard-rule references, then publishes one
-new immutable revision. The service must not write a guest row while leaving its
-household's `guestIds`, `size` or derived `seatCost` inconsistent.
-
-| Resource | Read | Create/update/delete |
-|---|---|---|
-| Guests | `GET /v1/events/{id}/guests`; `GET /v1/events/{id}/guests/{guestId}` | `POST /v1/events/{id}/guests`; `PUT` or `DELETE /v1/events/{id}/guests/{guestId}` |
-| Households | `GET /v1/events/{id}/households`; `GET /v1/events/{id}/households/{householdId}` | `POST /v1/events/{id}/households`; `PUT` or `DELETE /v1/events/{id}/households/{householdId}` |
-| Tables/hall | `GET /v1/events/{id}/tables`; `GET /v1/events/{id}/tables/{tableId}` | `POST /v1/events/{id}/tables`; `PUT` or `DELETE /v1/events/{id}/tables/{tableId}` |
-| Rules | `GET /v1/events/{id}/rules`; `GET /v1/events/{id}/rules/{ruleId}` | `POST /v1/events/{id}/rules`; `PUT` or `DELETE /v1/events/{id}/rules/{ruleId}` |
-
-Guest/household updates must preserve the data model's single-household membership
-and update both sides of that relationship in the same candidate snapshot. A
-delete that would leave an empty household, a dangling rule, or an invalid pinned
-table is rejected with structured validation issues. A multi-record change can use
-`PUT /v1/events/{id}/problem` to submit the complete candidate atomically. Event
-deletion is soft/unavailable first; physical purge timing and backup treatment are
-blocked on the owner's retention decision.
-
-The `PUT` endpoint is the initial safe write primitive and aligns with the local
-API's complete `SolverProblem` save. Guest, household, table and rule forms submit
-one validated candidate problem per immutable revision so related changes publish
-together. Dedicated partial-write routes are deferred unless they preserve the
-same revision transaction and validation.
+Individual guest, household, table/hall and rule read/write routes are deferred in
+v1. Frontend forms may edit those entities locally, but persist a complete
+candidate event through the `PUT` above. Event deletion is soft/unavailable first;
+physical purge timing and backup treatment require a separate retention decision.
 
 ### Create event example
 
@@ -163,7 +146,13 @@ timed-out solve.
   proposal; leaves the accepted plan and current revision unchanged.
 
 There is no “accept” operation for `INFEASIBLE`, `ERROR`, stale, or unverified
-assignments. A proposed repair is never accepted automatically.
+assignments. A proposed repair is never accepted automatically. Accepting a repair
+must verify the stored candidate again, compare `If-Match` with its
+`sourceRevision`, and atomically publish the candidate problem as the next event
+revision while advancing the accepted-plan pointer and recording the decision. A
+failed check changes none of those active values. Rejecting a pending repair
+records rejection while leaving the event revision and accepted-plan pointer
+unchanged.
 
 ## Repair job endpoints
 
@@ -185,8 +174,9 @@ Headers: `Authorization`, `If-Match`, `Idempotency-Key`.
 The API checks the accepted base plan belongs to the event and is current for the
 supplied revision. The existing delta validation remains authoritative. Response
 is `202` with a `QUEUED` job. A feasible, verified result ends `PROPOSED`, stores
-the complete `RepairResult` contract and movement diff, but leaves the accepted
-plan untouched until explicit approval.
+the complete `RepairResult` contract, movement diff and separate candidate problem,
+but leaves both the active event revision and accepted-plan pointer untouched
+until explicit approval. A stale proposal cannot be rebased automatically.
 
 ## Error envelope and HTTP status codes
 
