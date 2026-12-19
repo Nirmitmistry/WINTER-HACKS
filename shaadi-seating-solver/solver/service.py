@@ -26,6 +26,7 @@ from seating.io import (
 from seating.model import Problem
 from seating.repair import validate_delta
 from seating.verify import verify
+from workflow import MAX_JOB_EXECUTION_DURATION_SECONDS, JobInputRecord, JobOperation, JobRecord
 
 JsonObject = dict[str, object]
 _VARIANTS = frozenset({"balanced", "warmth_first", "affinity_first"})
@@ -69,17 +70,6 @@ class RepairRecord:
     resulting_plan_id: str | None
     source_revision: int
     decision: str
-
-
-@dataclass(frozen=True)
-class JobRecord:
-    job_id: str
-    event_id: str
-    owner_sub: str
-    operation: str
-    status: str
-    source_revision: int
-    request_hash: str
 
 
 class ServiceError(Exception):
@@ -259,29 +249,44 @@ class RepairRepository(Protocol):
 
 
 class JobRepository(Protocol):
-    """Atomically create or retrieve an idempotent job.
+    """Atomically create or retrieve a job and all durable creation records.
 
     Implementations must scope `(owner_sub, event_id, operation, key)` and perform
-    idempotency lookup/reservation plus job insertion as one atomic operation.
-    For a new key, the same operation conditionally checks the event owner,
-    expected revision, and (for repair) current accepted base plan. Matching
-    existing keys are returned before mutable event state is rechecked.
+    idempotency lookup/reservation, job insertion, immutable job-input insertion,
+    and generation-1 outbox insertion as one atomic operation. For a new key, the
+    same transaction conditionally checks the event owner/revision and (for
+    repair) current accepted base plan. A matching existing key returns the
+    original job and its original immutable input before mutable event state is
+    rechecked; a mismatched digest conflicts. No workflow start is performed by
+    this repository method.
     """
 
     def get_job(self, event_id: str, job_id: str) -> JobRecord | None: ...
+
+    def get_job_input(self, owner_sub: str, event_id: str, job_id: str) -> JobInputRecord | None:
+        """Read only an immutable input linked to this owned event/job."""
+        ...
 
     def create_or_get_job(
         self,
         *,
         owner_sub: str,
         event_id: str,
-        operation: str,
+        operation: JobOperation,
         key: str,
         request_hash: str,
         expected_revision: int,
         source_revision: int,
+        base_plan_id: str | None,
+        canonical_request: str,
         request: JsonObject,
-    ) -> JobRecord: ...
+    ) -> JobRecord:
+        """Create the job with one immutable deadline derived from created_at.
+
+        Persist that deadline atomically with idempotency, immutable input, job,
+        and outbox records. Idempotent retries return the original deadline.
+        """
+        ...
 
 
 class CloudApplicationService:
@@ -466,6 +471,35 @@ class CloudApplicationService:
             raise EventNotFoundError("The requested resource was not found.")
         return job
 
+    def get_job_input(
+        self, caller: CallerIdentity | None, event_id: str, job_id: str
+    ) -> JobInputRecord:
+        """Return the original owner-authorized immutable request for a worker."""
+        owner_sub = _subject(caller)
+        self._owned_event(event_id, owner_sub)
+        job = self.get_job(caller, event_id, job_id)
+        try:
+            job_input = self._jobs.get_job_input(owner_sub, event_id, job_id)
+        except RepositoryError as error:
+            raise _with_diagnostic(
+                RepositoryFailureError("The job input could not be loaded."), error
+            ) from None
+        if (
+            job_input is None
+            or job_input.input_id != job.input_id
+            or job_input.job_id != job.job_id
+            or job_input.event_id != event_id
+            or job_input.owner_sub != owner_sub
+            or job_input.operation != job.operation
+            or job_input.source_revision != job.source_revision
+            or job_input.base_plan_id != job.base_plan_id
+            or job_input.request_digest != job.request_hash
+            or hashlib.sha256(job_input.canonical_request.encode("utf-8")).hexdigest()
+            != job_input.request_digest
+        ):
+            raise EventNotFoundError("The requested resource was not found.")
+        return job_input
+
     def accept_plan(
         self, caller: CallerIdentity | None, event_id: str, plan_id: str, expected_revision: int
     ) -> PlanRecord:
@@ -632,11 +666,7 @@ class CloudApplicationService:
             raise _with_diagnostic(
                 ValidationFailure(tuple(issue.code for issue in error.issues)), error
             ) from None
-        if (
-            base_plan.event_id != event_id
-            or base_plan.source_revision != expected_revision
-            or base_plan.problem != event.problem
-        ):
+        if base_plan.event_id != event_id or base_plan.source_revision != expected_revision:
             raise EventNotFoundError("The requested resource was not found.")
         if not _plan_is_verified(base_plan):
             raise InvalidOperationError("A verified current plan is required for repair.")
@@ -674,7 +704,7 @@ class CloudApplicationService:
         self,
         owner_sub: str,
         event: EventRecord,
-        operation: str,
+        operation: JobOperation,
         key: str,
         expected_revision: int,
         request: JsonObject,
@@ -698,6 +728,8 @@ class CloudApplicationService:
             sort_keys=True,
         )
         request_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        requested_base_plan_id = request.get("basePlanId")
+        base_plan_id = requested_base_plan_id if isinstance(requested_base_plan_id, str) else None
         try:
             job = self._jobs.create_or_get_job(
                 owner_sub=owner_sub,
@@ -707,6 +739,8 @@ class CloudApplicationService:
                 request_hash=request_hash,
                 expected_revision=expected_revision,
                 source_revision=expected_revision,
+                base_plan_id=base_plan_id,
+                canonical_request=canonical,
                 request=request,
             )
             if (
@@ -714,6 +748,12 @@ class CloudApplicationService:
                 or job.event_id != event.event_id
                 or job.operation != operation
                 or job.source_revision != expected_revision
+                or job.base_plan_id != base_plan_id
+                or not job.input_id
+                or isinstance(job.created_at, bool)
+                or not isinstance(job.created_at, int)
+                or job.execution_deadline_at
+                != job.created_at + MAX_JOB_EXECUTION_DURATION_SECONDS
                 or job.request_hash != request_hash
             ):
                 raise RepositoryError("Job adapter returned a mismatched record.")

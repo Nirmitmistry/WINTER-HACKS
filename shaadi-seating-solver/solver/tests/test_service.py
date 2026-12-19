@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import traceback
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 from threading import Barrier, Lock
 
@@ -34,6 +36,14 @@ from service import (
     safe_service_log_fields,
     service_error_payload,
 )
+from workflow import (
+    MAX_JOB_EXECUTION_DURATION_SECONDS,
+    DispatchOutboxRecord,
+    IdempotencyRecord,
+    JobInputRecord,
+    execution_deadline_for_job,
+    new_dispatch_outbox,
+)
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
 OWNER_A = CallerIdentity("owner-a")
@@ -49,6 +59,10 @@ class MemoryRepositories:
         self.repairs: dict[tuple[str, str], RepairRecord] = {}
         self.jobs: dict[tuple[str, str, str, str], JobRecord] = {}
         self.job_requests: dict[tuple[str, str, str, str], dict[str, object]] = {}
+        self.idempotency_records: dict[tuple[str, str, str, str], IdempotencyRecord] = {}
+        self.dispatch_outbox: dict[tuple[str, int], DispatchOutboxRecord] = {}
+        self.job_inputs: dict[tuple[str, str], JobInputRecord] = {}
+        self.fail_job_creation_at: str | None = None
         self.lock = Lock()
         self.get_event_calls = 0
         self.update_calls = 0
@@ -219,6 +233,8 @@ class MemoryRepositories:
         request_hash: str,
         expected_revision: int,
         source_revision: int,
+        base_plan_id: str | None,
+        canonical_request: str,
         request: dict[str, object],
     ) -> JobRecord:
         scoped_key = owner_sub, event_id, operation, key
@@ -251,9 +267,47 @@ class MemoryRepositories:
                 status="QUEUED",
                 source_revision=source_revision,
                 request_hash=request_hash,
+                created_at=100,
+                input_id=f"input-{len(self.jobs) + 1}",
+                execution_deadline_at=execution_deadline_for_job(100),
+                base_plan_id=base_plan_id,
             )
+            if self.fail_job_creation_at == "job":
+                raise RepositoryError("injected failure after job")
+            staged_idempotency = IdempotencyRecord(
+                owner_sub=owner_sub,
+                event_id=event_id,
+                operation=operation,  # type: ignore[arg-type]
+                key_digest=hashlib.sha256(key.encode("utf-8")).hexdigest(),
+                request_digest=request_hash,
+                job_id=job.job_id,
+                expires_at=10_000,
+            )
+            if self.fail_job_creation_at == "idempotency":
+                raise RepositoryError("injected failure after idempotency")
+            staged_input = JobInputRecord(
+                input_id=job.input_id,
+                job_id=job.job_id,
+                event_id=event_id,
+                owner_sub=owner_sub,
+                operation=operation,  # type: ignore[arg-type]
+                source_revision=source_revision,
+                base_plan_id=base_plan_id,
+                canonical_request=canonical_request,
+                request_digest=request_hash,
+            )
+            if self.fail_job_creation_at == "input":
+                raise RepositoryError("injected failure after input")
+            outbox = new_dispatch_outbox(job, now=0)
+            if self.fail_job_creation_at == "outbox":
+                raise RepositoryError("injected failure after outbox")
+
+            # Publish the staged rows together only after all construction succeeds.
             self.jobs[scoped_key] = job
             self.job_requests[scoped_key] = request
+            self.idempotency_records[scoped_key] = staged_idempotency
+            self.job_inputs[(event_id, job.job_id)] = staged_input
+            self.dispatch_outbox[(job.job_id, outbox.generation)] = outbox
             return job
 
     def get_job(self, event_id: str, job_id: str) -> JobRecord | None:
@@ -265,6 +319,19 @@ class MemoryRepositories:
             ),
             None,
         )
+
+    def get_job_input(self, owner_sub: str, event_id: str, job_id: str) -> JobInputRecord | None:
+        with self.lock:
+            job = self.get_job(event_id, job_id)
+            record = self.job_inputs.get((event_id, job_id))
+            if (
+                job is None
+                or record is None
+                or job.owner_sub != owner_sub
+                or record.owner_sub != owner_sub
+            ):
+                return None
+            return record
 
 
 def setup() -> tuple[CloudApplicationService, MemoryRepositories, dict[str, object]]:
@@ -637,14 +704,20 @@ def test_job_idempotency_returns_existing_job_for_same_key_and_payload() -> None
     retry = service.create_solve_job(OWNER_A, "event-1", 1, "key-1", "balanced")
     assert retry == first
     assert len(repositories.jobs) == 1
+    assert len(repositories.idempotency_records) == 1
+    assert len(repositories.dispatch_outbox) == 1
+    assert len(repositories.job_inputs) == 1
+    assert first.input_id == "input-1"
 
 
 def test_idempotent_retry_returns_existing_job_after_event_revision_advances() -> None:
     service, _, raw_problem = setup()
     first = service.create_solve_job(OWNER_A, "event-1", 1, "key-1", "balanced")
+    assert first.execution_deadline_at == first.created_at + MAX_JOB_EXECUTION_DURATION_SECONDS
     service.update_event(OWNER_A, "event-1", 1, "New name", None, raw_problem)
     retry = service.create_solve_job(OWNER_A, "event-1", 1, "key-1", "balanced")
     assert retry == first
+    assert retry.execution_deadline_at == first.execution_deadline_at
 
 
 def test_stale_revision_cannot_create_a_new_job() -> None:
@@ -661,6 +734,125 @@ def test_idempotency_key_with_different_payload_conflicts() -> None:
     with pytest.raises(IdempotencyConflictError):
         service.create_solve_job(OWNER_A, "event-1", 1, "key-1", "warmth_first")
     assert len(repositories.jobs) == 1
+
+
+@pytest.mark.parametrize("failure_stage", ["job", "idempotency", "input", "outbox"])
+def test_job_creation_failure_leaves_no_partial_records(failure_stage: str) -> None:
+    service, repositories, _ = setup()
+    repositories.fail_job_creation_at = failure_stage
+    with pytest.raises(RepositoryFailureError):
+        service.create_solve_job(OWNER_A, "event-1", 1, "atomic-key", "balanced")
+    assert repositories.jobs == {}
+    assert repositories.job_requests == {}
+    assert repositories.idempotency_records == {}
+    assert repositories.job_inputs == {}
+    assert repositories.dispatch_outbox == {}
+
+
+def test_repair_job_input_is_immutable_owner_scoped_and_idempotent() -> None:
+    service, repositories, raw_problem = setup()
+    base = add_accepted_plan(repositories, "event-1", raw_problem)
+    late_guest = {
+        "id": "G-LATE",
+        "name": "Late RSVP Guest",
+        "householdId": "H1",
+        "needs": [],
+    }
+    delta = {
+        "kind": "resize",
+        "payload": {"householdId": "H1", "addGuests": [late_guest]},
+        "receivedAt": "2026-02-01T10:00:00Z",
+    }
+
+    first = service.create_repair_job(OWNER_A, "event-1", 1, "late-key", base.plan_id, delta)
+    stored_input = service.get_job_input(OWNER_A, "event-1", first.job_id)
+    decoded = json.loads(stored_input.canonical_request)
+    assert decoded["sourceRevision"] == 1
+    assert decoded["request"]["basePlanId"] == base.plan_id
+    assert decoded["request"]["delta"]["payload"]["addGuests"][0]["name"] == "Late RSVP Guest"
+    assert stored_input.input_id == first.input_id
+    with pytest.raises(FrozenInstanceError):
+        stored_input.canonical_request = "{}"  # type: ignore[misc]
+
+    retry = service.create_repair_job(OWNER_A, "event-1", 1, "late-key", base.plan_id, delta)
+    assert retry == first
+    assert service.get_job_input(OWNER_A, "event-1", retry.job_id) == stored_input
+    assert len(repositories.job_inputs) == 1
+    with pytest.raises(EventNotFoundError):
+        service.get_job_input(OWNER_B, "event-1", first.job_id)
+
+    changed_delta = {
+        **delta,
+        "payload": {"householdId": "H1", "addGuests": [{**late_guest, "name": "Changed Name"}]},
+    }
+    with pytest.raises(IdempotencyConflictError):
+        service.create_repair_job(OWNER_A, "event-1", 1, "late-key", base.plan_id, changed_delta)
+    assert len(repositories.job_inputs) == 1
+
+
+def test_repair_idempotency_returns_original_input_after_revision_and_plan_advance() -> None:
+    service, repositories, raw_problem = setup()
+    base_plan = add_accepted_plan(repositories, "event-1", raw_problem)
+    delta = {
+        "kind": "cancel",
+        "payload": {"householdId": "H1"},
+        "receivedAt": "2026-02-01T10:00:00Z",
+    }
+
+    original_job = service.create_repair_job(
+        OWNER_A, "event-1", 1, "stable-repair-key", base_plan.plan_id, delta
+    )
+    original_input = service.get_job_input(OWNER_A, "event-1", original_job.job_id)
+
+    revised_problem = dict(raw_problem)
+    guest_rows = raw_problem["guests"]
+    assert isinstance(guest_rows, list)
+    revised_problem["guests"] = [
+        {**guest, "name": "Updated Guest"} if isinstance(guest, dict) else guest
+        for guest in guest_rows
+    ]
+    service.update_event(OWNER_A, "event-1", 1, "Updated wedding", None, revised_problem)
+    current_plan = add_accepted_plan(
+        repositories,
+        "event-1",
+        revised_problem,
+        plan_id="plan-revision-2",
+        source_revision=2,
+    )
+    service.accept_plan(OWNER_A, "event-1", current_plan.plan_id, 2)
+
+    counts_before_retry = (
+        len(repositories.jobs),
+        len(repositories.job_inputs),
+        len(repositories.dispatch_outbox),
+    )
+    retried_job = service.create_repair_job(
+        OWNER_A, "event-1", 1, "stable-repair-key", base_plan.plan_id, delta
+    )
+    retried_input = service.get_job_input(OWNER_A, "event-1", retried_job.job_id)
+
+    assert retried_job == original_job
+    assert retried_input == original_input
+    assert (
+        len(repositories.jobs),
+        len(repositories.job_inputs),
+        len(repositories.dispatch_outbox),
+    ) == counts_before_retry
+
+    with pytest.raises(IdempotencyConflictError):
+        service.create_repair_job(
+            OWNER_A,
+            "event-1",
+            1,
+            "stable-repair-key",
+            base_plan.plan_id,
+            {**delta, "receivedAt": "2026-02-02T10:00:00Z"},
+        )
+    with pytest.raises(EventNotFoundError):
+        service.get_job(OWNER_B, "event-1", original_job.job_id)
+    with pytest.raises(EventNotFoundError):
+        service.get_job_input(OWNER_B, "event-1", original_job.job_id)
+    assert len(repositories.job_inputs) == counts_before_retry[1]
 
 
 def test_job_status_access_is_owner_scoped() -> None:

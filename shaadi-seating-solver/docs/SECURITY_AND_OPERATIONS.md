@@ -66,6 +66,45 @@ administration or broad event enumeration permissions. Avoid wildcard actions an
 resources; use IAM conditions for event partition keys where practical, and keep
 application ownership checks regardless.
 
+For workflow failure recovery, the worker repository must reject heartbeat
+updates once the matching terminal execution failure is recorded. Preserve the
+original worker token and expiry only as a bounded verified-result publication
+window; allow publication only with that token before expiry, then clear/fence it
+atomically during recovery. Publication must also be before the absolute job
+deadline. These are required future repository conditions, not
+implemented cloud controls.
+
+The provider-independent workflow policy sets a 60-second maximum worker lease,
+a 30-second maximum dispatcher lease, and an immutable 10-minute job deadline
+from creation. These values are initial operational defaults, not measured AWS
+limits. A short lease alone is not a total runtime bound because repeated
+heartbeats can renew it; the persisted deadline must be preserved across retries.
+Heartbeat and result-publication transactions require the job deadline to remain
+in the future. A deadline recovery transaction must atomically mark an overdue
+nonterminal job `FAILED`, fence its worker/dispatcher tokens, close pending or
+claimed outbox work, and preserve an existing workflow-failure code. A scheduled
+recovery scan/index is proposed, not implemented. The deadline is a correctness
+and cost-control bound, not a substitute for AWS billing controls.
+
+Lease ownership is fenced with separate monotonic worker and dispatcher epochs.
+The trusted repository must generate cryptographically secure opaque tokens
+independently of caller-controlled fields. It binds each token to a unique
+authenticated claim request ID and owner/event/job/lease-type/generation scope,
+then atomically increments the matching epoch and stores the lease and claim
+record. Only an exact authenticated retry may retrieve its token while the lease
+is active; another request cannot retrieve it, and expired requests cannot
+restore it. Never reuse request IDs across scopes or attempts, and never reset
+epochs across retries or generations. Every worker or dispatcher mutation must
+condition on both current token and epoch, plus current state and expiry, in the
+same repository transaction. A stale token/epoch pair must make no changes.
+Deadline recovery must compare the current epochs and any active token/expiry
+pairs while closing outbox work; a trusted finalizer for an already-confirmed
+execution checks its exact execution identity and confirmed epoch. These are
+provider-independent requirements for a future adapter, not deployed AWS
+controls. The local transition test issuer is deterministic and is not a
+cryptographic token implementation. Do not log request IDs, lease tokens, or
+guest data.
+
 GitHub Actions should assume a short-lived deployment role through OIDC restricted
 to the expected repository and branch/environment. Do not store AWS access keys in
 GitHub secrets. Separate preview and production deployment roles. Protect the
@@ -79,6 +118,14 @@ production environment with review and restrict who can approve deployment.
 - If S3 is used, block public access, disable ACLs, use service-managed encryption,
   restrict access to required roles, and issue short-lived pre-signed URLs only
   after ownership checks. Review any potentially paid feature first.
+- Immutable cloud job-input records may contain late guest names, accessibility
+  needs and repair deltas. Keep them in the event partition (or a private,
+  service-managed-encrypted object referenced from it), authorize reads through
+  the event owner and matching job, and pass only opaque input IDs to Step
+  Functions. Do not put the input payload in execution state, logs, errors or
+  metrics. Retain the input with its job/event according to the approved retention
+  schedule, and purge it with that job when event deletion/retention policy allows;
+  backup expiry must be included. Retention periods are still undecided.
 - Keep credentials in IAM roles, not source files or frontend build variables.
   Keep non-secret environment configuration separate from secrets; rotate any
   unavoidable external credentials with a managed secret store.
@@ -90,14 +137,18 @@ production environment with review and restrict who can approve deployment.
 
 Log structured operational metadata only: request/job/plan opaque IDs, event
 revision, action, status, solver/verification duration, counts and sanitized error
-codes. Do not log guest names, age, need/accessibility flags, household names,
+codes. Workflow execution failures use only the fixed codes
+`WORKFLOW_EXECUTION_FAILED`, `WORKFLOW_EXECUTION_TIMED_OUT`, and
+`WORKFLOW_EXECUTION_ABORTED`; never log Step Functions error names, causes,
+provider response bodies or raw exception strings. Do not log guest names, age, need/accessibility flags, household names,
 rules, raw payloads or full solver explanations. Avoid raw stack/error strings if
 they may contain input. Keep trace attributes redacted too.
 
 Configure explicit CloudWatch log retention and restricted log-reader roles.
 CloudWatch ingestion, retention and optional features can incur charges; estimate
 and approve costs before enabling production logging. API Gateway access logs should include route, status,
-request ID and latency, not request/response body or authorization header. Use
+the API Gateway-generated request ID and latency, not a lease claim request ID,
+request/response body or authorization header. Use
 CloudTrail for AWS control-plane activity; it is not a substitute for application
 event audit records.
 

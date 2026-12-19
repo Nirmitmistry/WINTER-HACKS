@@ -36,12 +36,49 @@ authorization review.
   the source revision and operation payload. A repeated key and identical digest
   returns the original job, including when its source event has since advanced; a
   repeated key with a different digest returns `409 idempotency_key_reused`.
-- A repository creates/reserves an idempotency record and job atomically. For a new
-  key it also conditionally checks event ownership, expected revision and, for
-  repair, the current accepted base plan in that same atomic operation. An existing
-  matching key is returned before mutable revision/base-plan checks. The service
+- A repository creates the idempotency record, job, immutable job-input record and
+  outbox record atomically. A retry with the same owner/event/operation/key and
+  request digest returns the original job and original immutable input; it cannot
+  replace that input. A different digest for the same scoped key conflicts. For a
+  genuinely new key, the same atomic operation conditionally checks event ownership,
+  expected revision and, for repair, the current accepted base plan. Matching
+  existing keys are resolved before mutable revision/base-plan checks. The service
   protocol defines this guarantee; no concrete production adapter currently
   implements it, so cloud concurrency safety is not yet verified.
+- At creation, the repository stores one immutable `executionDeadlineAt` in the
+  job record, set to `createdAt + 600 seconds`. Matching idempotent retries return
+  the original job and deadline; retries and dispatch generations never reset it.
+  The provider-independent policy caps individual worker leases at 60 seconds
+  and dispatcher leases at 30 seconds. Worker heartbeats must request no more
+  than 60 seconds from `now`, are capped at the absolute deadline, and are
+  rejected after a workflow-failure marker. Per-lease caps alone are insufficient
+  because repeated heartbeats could renew forever, so deadline recovery is required.
+- Deadline boundary conditions are strict: worker claim, heartbeat and new result
+  publication require `now < executionDeadlineAt`. Lease expiry uses
+  `leaseExpiresAt <= now`. A successful publication committed before the deadline
+  remains valid and idempotently readable later. At or after the deadline,
+  recovery conditionally marks a nonterminal job `FAILED`, preserves any recorded
+  workflow-failure code, fences worker/dispatcher tokens, and marks pending or
+  claimed outbox work dead. A confirmed outbox remains confirmed. The job/outbox
+  update must be atomic. This deadline and recovery design is provider-independent;
+  it has no durable implementation or cloud verification.
+- Worker and dispatcher leases use separate monotonic fencing epochs stored on
+  the job (`workerEpoch`, `dispatcherEpoch`). A trusted repository generates a
+  cryptographically secure opaque token independently of request-controlled
+  values, then atomically increments the corresponding epoch and stores the
+  token, epoch and unique authenticated claim request ID. The request ID is
+  bound to owner, event, job, lease type and generation. Only the same
+  authenticated request may retrieve its original grant, and only while that
+  lease remains active; different request IDs cannot retrieve the token, and an
+  expired request cannot restore it. Epochs survive retries and dispatch
+  generations. Heartbeat, publish, fail, recover, confirm and reconcile
+  operations require the current token and matching epoch in the same
+  conditional transaction; stale pairs conflict without writes. A trusted
+  workflow finalizer for an already-confirmed dispatch checks deterministic
+  execution identity and `confirmedByEpoch` instead of an active dispatcher
+  lease. This is a required future repository contract; the local transition
+  model uses deterministic test tokens and is not durable or cryptographic
+  storage evidence.
 - Responses never log or echo full guest records in errors. Validation issues may
   contain field paths and opaque IDs, not guest names or accessibility notes.
 - The canonical `Problem` JSON follows `DATA_MODEL.md`; `seatCost`, `size`, warmth
@@ -104,9 +141,11 @@ Headers: `Authorization`, `If-Match`, `Idempotency-Key`.
 ```
 
 Allowed variants match the current Python API: `balanced`, `warmth_first`,
-`affinity_first`. The API captures the exact current revision, creates a durable
-job and starts a Standard workflow. It returns `202 Accepted` rather than waiting
-for CP-SAT:
+`affinity_first`. The API captures the exact current revision and atomically
+creates the idempotency record, job, immutable solve-input record and
+outbox item. A matching retry returns the original job and input. A dispatcher
+starts a Standard workflow after claiming that item. It returns `202 Accepted`
+rather than waiting for CP-SAT:
 
 ```json
 {
@@ -121,12 +160,31 @@ for CP-SAT:
 
 ### `GET /v1/jobs/{jobId}`
 
-Returns `200` with `QUEUED`, `RUNNING`, `READY`, `PROPOSED`, `INFEASIBLE`,
-`ERROR`, `STALE`, or `REJECTED`. `INFEASIBLE` is a completed business outcome,
-not an HTTP error. `ERROR` may include a sanitized code such as `SOLVER_TIMEOUT`,
-`SOLVER_UNKNOWN`, `SOLVER_FAILURE`, `VERIFICATION_FAILED`, or
-`WORKFLOW_FAILURE`. It must never claim proven infeasibility for an unknown or
-timed-out solve.
+Returns `200` with a presentation status of `QUEUED`, `DISPATCHING`, `RUNNING`,
+`READY`, `PROPOSED`, `INFEASIBLE`, `ERROR`, `STALE`, or `CANCELLED`. The durable
+provider-independent job states are `QUEUED`, `DISPATCHING`, `RUNNING`,
+`SUCCEEDED`, `INFEASIBLE`, `FAILED`, `CANCELLED`, and `STALE`. A durable
+`SUCCEEDED` maps to `READY` for solve and `PROPOSED` for repair; `FAILED` maps to
+`ERROR`. `REJECTED` is a repair decision/history state, not a job status.
+`INFEASIBLE` is a completed business outcome, not an HTTP error. `ERROR` may
+include a sanitized code such as `SOLVER_TIMEOUT`,
+`SOLVER_UNKNOWN`, `SOLVER_FAILURE`, `VERIFICATION_FAILED`,
+`JOB_DEADLINE_EXCEEDED`,
+`WORKFLOW_EXECUTION_FAILED`, `WORKFLOW_EXECUTION_TIMED_OUT`, or
+`WORKFLOW_EXECUTION_ABORTED`. It must never claim proven infeasibility for an
+unknown or timed-out solve. Workflow execution codes are fixed safe categories;
+provider error/cause text is not returned or logged. If a worker still owns a
+valid lease when its workflow reports terminal failure, the job remains
+recoverable until the worker publishes a verified result or the lease expires
+and fences it.
+
+In the proposed worker repository contract, recording a terminal workflow
+failure preserves an active worker's existing lease as a bounded opportunity to
+publish a verified result. Heartbeat updates must condition on the absence of
+pending workflow-failure identity fields; they cannot extend that lease. At
+expiry, recovery finalizes the sanitized workflow error and fences the old token.
+This cloud behavior is not implemented by the current HTTP adapter or a durable
+repository.
 
 ```json
 {
@@ -142,6 +200,14 @@ timed-out solve.
   "completedAt": "2026-12-20T09:31:20Z"
 }
 ```
+
+### `POST /v1/jobs/{jobId}/cancel`
+
+This proposed owner-only operation cancels only a `QUEUED` job whose outbox is
+still `PENDING`. The repository must atomically transition both job and outbox
+to `CANCELLED`; if dispatch already claimed the outbox or the worker started, it
+returns `409 invalid_operation` and leaves both records unchanged. No cancellation
+route is implemented in the current local adapter.
 
 ### Plan retrieval and decision
 
@@ -182,11 +248,15 @@ Headers: `Authorization`, `If-Match`, `Idempotency-Key`.
 }
 ```
 
-The API checks the accepted base plan belongs to the event and is current for the
-supplied revision. Before job/idempotency reservation, operation-specific delta
-validation applies the canonical repair transformation in memory; invalid cancel,
-resize, add-household, add-rule or table-removal payloads create no job. Response
-is `202` with a `QUEUED` job. A feasible, verified result ends `PROPOSED`, stores
+For a new key, the API checks the accepted base plan belongs to the event and is
+current for the supplied revision. It atomically creates the idempotency record,
+job, immutable repair-input record (including the validated delta, source revision
+and base-plan ID) and outbox item. A matching retry returns the original job and
+input before mutable revision/base-plan checks; it does not rewrite the input.
+Before reserving a new key, operation-specific delta validation applies the
+canonical repair transformation in memory; invalid cancel, resize, add-household,
+add-rule or table-removal payloads create no job. Response is `202` with a
+`QUEUED` job. A feasible, verified result ends `PROPOSED`, stores
 the complete `RepairResult` contract, movement diff and separate candidate problem,
 but leaves both the active event revision and accepted-plan pointer untouched
 until explicit approval. A stale proposal cannot be rebased automatically.
@@ -243,13 +313,17 @@ dispatch, and cloud deployment remain unimplemented.
 
 The service protocols require a future repository to implement atomic event,
 plan and repair state transitions with conditional transaction semantics. The
-current synchronized in-memory test double checks those state transitions only;
-it is not evidence of durable transaction behavior. Durable job creation can
-succeed while workflow dispatch fails, so the proposed cloud adapter must write
-an outbox entry atomically with the job and idempotency record. A dispatcher must
-use a deterministic execution name derived from `jobId`, reconcile uncertain
-start responses, retry the same job, and recover queued jobs lacking confirmed
-dispatch. This outbox and recovery process is future work and is not implemented.
+provider-independent job/outbox records and transition functions in
+`solver/workflow.py` are implemented and tested locally, but no durable workflow
+repository, dispatcher, or cloud transport exists. The synchronized in-memory
+test double checks service-level behavior only; it is not evidence of durable
+transaction behavior. Durable job creation must write the outbox atomically with
+the job and idempotency record. A dispatcher must claim with a lease, use a
+deterministic execution name derived from job ID and generation, reconcile
+uncertain start responses, retry with bounded backoff, and recover due/expired
+outbox records. See `ASYNC_SOLVER_WORKFLOW.md` and `CLOUD_DATA_MODEL.md` for the
+proposed exact transaction design. These AWS persistence and dispatch guarantees
+remain unimplemented and unverified.
 
 ## Polling
 

@@ -43,8 +43,8 @@ does not authorize deployment or paid AWS usage under the ₹0 budget. See
 |---|---|---|
 | Solver | Python CP-SAT, validation, repair, explanation | Reuse through Python worker tasks |
 | Verification | Independent Python verifier | Separate verifier task; only verified assignments can become plans |
-| Application service | Cloud-independent `solver/service.py` with injected caller identity, repository protocols, owner checks, revision preconditions, idempotency policy, and sanitized application errors; tested with in-memory repositories | Same service behind authenticated cloud transport and durable conditional repositories |
-| Repository adapters | Local SQLite store remains functional behind the local HTTP adapter; it does not implement cloud service protocols or owner/job records | DynamoDB event, revision, plan, repair and job repositories with atomic conditions |
+| Application/workflow contracts | Cloud-independent `solver/service.py` and `solver/workflow.py`: injected caller identity, owner/revision/idempotency policy, lifecycle records and deterministic pure transitions; locally tested | Same contracts behind authenticated cloud transport and durable conditional repositories |
+| Repository adapters | Local SQLite store remains functional behind the local HTTP adapter; it does not implement cloud service protocols or owner/job/outbox records | DynamoDB event, revision, plan, repair, job, immutable input, idempotency and outbox repositories with atomic conditions |
 | API | Local Python HTTP adapter; synchronous solver contract; new service is not wired to this local adapter | Authenticated HTTP API that creates jobs and returns job IDs |
 | Frontend | React/Vite, local adapter and SQLite | Static frontend on Amplify Hosting; authenticated cloud API client |
 | Persistence | Local SQLite, optimistic revision checks | DynamoDB immutable revisions, plans, jobs and audit records |
@@ -62,9 +62,10 @@ provided by an outer trusted boundary; the service never reads request-body user
 IDs or HTTP headers. `EventRepository` scopes event reads by owner and defines
 revision-conditional updates. Plan and repair repositories receive event-scoped
 operations only after the service authorizes the parent event. `JobRepository`
-must atomically resolve an idempotency key, create a new job, and check current
-event revision and repair base-plan state. These are interface guarantees, not
-claims about an existing durable adapter. The service is not yet integrated into
+must atomically resolve an idempotency key, create a new job, immutable input and
+generation-1 outbox record, and check current event revision and repair base-plan
+state. These are interface guarantees, not claims about an existing durable
+adapter. The service is not yet integrated into
 the local SQLite HTTP routes, and there is no DynamoDB adapter, JWT verifier, HTTP
 error mapper, or cloud job dispatcher.
 
@@ -77,12 +78,47 @@ together. A future DynamoDB adapter must use owner/revision/state conditions in
 `TransactWriteItems`; the synchronized in-memory test adapter is only a contract
 test double and does not prove DynamoDB transaction or concurrency behavior.
 
-Job creation and workflow dispatch have a separate failure boundary: durable job
-creation may succeed while workflow start fails or returns an uncertain response.
-The future design requires an atomic job/idempotency/outbox write, conditional
-outbox claims, deterministic workflow execution names derived from `jobId`, and a
-bounded reconciler for queued jobs without confirmed dispatch. These mechanisms,
-the workflow dispatcher, and queued-job recovery are not implemented.
+The provider-independent durable record models and deterministic transition
+functions in `solver/workflow.py` are implemented and locally tested. They cover
+dispatch leases, worker leases/heartbeats, bounded retry, recovery, cancellation,
+terminal-state protection, stale result detection, idempotent result identity,
+and terminal Step Functions failure observations. A workflow failure is recorded
+with a fixed safe code; when a worker lease is active, the transition defers
+final failure until a verified result publishes or the lease expires and fences
+the worker. The original lease is the bounded publication grace period:
+heartbeats are rejected after failure is recorded, while publication remains
+allowed under the original unexpired token. This is transition-model behavior
+only; no deployed finalizer,
+durable transaction or AWS execution observation path exists.
+The centralized initial policy caps worker leases at 60 seconds and dispatcher
+leases at 30 seconds, and assigns every job an immutable 10-minute deadline from
+creation. Retries preserve that deadline; an overdue job is failed and fenced
+even if heartbeats previously renewed its shorter lease. These are provider-
+independent transition rules. A durable deadline index/recovery scan and its
+atomic job/outbox transaction remain proposed and unimplemented.
+Worker and dispatcher claims use separate monotonic job epochs. At the trusted
+repository boundary, generate an opaque token using a cryptographically secure
+random generator, independently of all caller-controlled request values. Bind
+the token to a unique authenticated claim request ID scoped to owner, event, job,
+lease type and generation. Atomically compare and increment the epoch and store
+the token, lease and request record. Only the same authenticated request may
+retrieve the original token while that exact lease is active; another request
+cannot retrieve it, and an expired request cannot restore the lease. Request IDs
+are not reused across scopes or attempts. Epochs survive retries and generation
+changes. Every lease-owned write must condition on both current token and epoch.
+Deadline recovery conditions on the observed epochs and active token/expiry
+pairs while fencing the worker and updating the outbox. These requirements are
+proposed repository behavior; the pure transition model accepts a supplied grant
+and its deterministic test issuer does not implement cryptographic issuance or
+durable storage. Durable epoch increments and AWS transaction behavior are not
+implemented or verified.
+`classify_solver_status` never maps `UNKNOWN` or timeout to infeasible. No durable
+repository or AWS dispatcher implements these transitions yet. The future design
+requires atomic job/idempotency/immutable-input/outbox creation, conditional
+outbox/job claims,
+deterministic workflow execution names derived from job ID and generation, and a
+bounded reconciler for due outbox records and expired leases. Cloud persistence,
+dispatcher and recovery guarantees are not implemented or AWS-tested.
 
 Cloud API v1 uses `PUT /v1/events/{eventId}` with `If-Match` to publish a complete
 event problem and metadata as one immutable revision. Individual guest,
@@ -100,8 +136,9 @@ See [the v1 API contract](CLOUD_API_CONTRACT.md).
 | Amplify Hosting | Serve the built React SPA over the managed CDN; separate preview and production branches |
 | Cognito User Pool | Authenticate planners and issue JWTs; federation and account recovery are configuration decisions |
 | API Gateway HTTP API | TLS entry point, route limits, JWT validation, throttling and access logs with body logging disabled |
-| TypeScript API Lambda | Check caller identity and event ownership, validate cloud requests, enforce revisions/idempotency, write job records and start workflows |
-| DynamoDB | Event head, immutable revisions, jobs, plans, decisions, repair history and idempotency records |
+| TypeScript API Lambda | Check caller identity and event ownership, validate cloud requests, enforce revisions/idempotency, atomically write job/idempotency/input/outbox records |
+| Dispatch/recovery worker/scheduler | Claim due outbox records, start deterministic workflow executions, reconcile uncertain starts, and recover expired leases/jobs by immutable deadline |
+| DynamoDB | Event head, immutable revisions, jobs/deadlines, immutable inputs, plans, decisions, repair history, idempotency and dispatch outbox records |
 | Step Functions Standard | Durable asynchronous solve/repair orchestration, explicit retry/catch paths and execution history |
 | Python solver Lambda image | Load a pinned event revision and invoke the existing application/solver functions; write a candidate result |
 | Python verifier Lambda | Independently verify the candidate assignments against the exact immutable problem snapshot |
@@ -133,14 +170,17 @@ flowchart LR
   Browser[Planner browser<br/>React SPA] -->|sign in| Cognito[Cognito User Pool]
   Browser -->|JWT + HTTPS| HttpApi[API Gateway HTTP API<br/>JWT authorizer]
   HttpApi --> ApiLambda[TypeScript API Lambda]
-  ApiLambda --> DDB[(DynamoDB<br/>event revisions, jobs, plans)]
-  ApiLambda -->|StartExecution with IDs only| SFN{{Step Functions Standard}}
+  ApiLambda -->|transaction: job + idempotency + immutable input + outbox| DDB[(DynamoDB<br/>revisions, jobs, inputs, outbox, plans)]
+  Dispatcher[Outbox dispatcher] -->|claim/reconcile lease| DDB
+  DeadlineRecovery[Proposed deadline recovery scan] -->|query due active jobs; conditional fence| DDB
+  Dispatcher -->|StartExecution with IDs only| SFN{{Step Functions Standard}}
   SFN -->|jobId, eventId, revision| Solver[Python 3.12 ARM64<br/>solver Lambda image]
+  DDB -->|authorized immutable input + revision| Solver
+  Solver -->|candidate result| Verify[Independent verifier Lambda]
+  Verify -->|verification record| DDB
   Solver -->|candidate reference| DDB
-  SFN --> Verify[Independent verifier Lambda]
-  Verify --> DDB
   SFN --> Finalize[Finalizer Lambda]
-  Finalize --> DDB
+  Finalize -->|conditional result publication| DDB
   DDB -. oversized snapshots / exports .-> S3[(Private S3 bucket<br/>service-managed encryption)]
   Browser -->|poll job/plan| HttpApi
   ECR[(Amazon ECR)] --> Solver
@@ -177,8 +217,10 @@ carry opaque IDs, revision numbers, variant, and artifact references only.
 ### Solve
 
 The API checks event ownership, idempotency key, and `If-Match` revision; validates
-the selected optimization profile; creates a job record; and starts a Standard
-workflow with `{jobId,eventId,sourceRevision}`. It returns `202 Accepted` promptly.
+the selected optimization profile; atomically creates the job, idempotency record,
+immutable input record and outbox item; and returns `202 Accepted` promptly. A
+separate dispatcher claims the outbox/job lease before starting a Standard workflow with
+`{jobId,eventId,sourceRevision}`.
 The solver task loads that immutable revision itself. A feasible result is stored
 as a candidate; the verifier task reads the exact same problem revision and
 candidate. Only a zero-violation verification can be saved as a `READY` plan. A
@@ -197,11 +239,12 @@ the proposed revision and accepted plan pointer together. Rejection leaves the
 accepted state unchanged.
 
 If durable job creation succeeds but workflow start fails, the future dispatcher
-must retry with the same `jobId`-derived execution name, reconcile uncertain
-responses against job/execution state, and avoid creating another job. A bounded
-retry policy and scheduled reconciliation must find old queued jobs without
-confirmed dispatch and retry or expose a sanitized terminal dispatch error. This
-outbox/reconciliation path is not implemented.
+must retry with the same generation-specific deterministic execution name,
+reconcile uncertain responses against job/execution state, and avoid creating
+another job. A bounded retry policy and scheduled reconciliation must find due or
+expired outbox claims and retry or expose a sanitized terminal dispatch error.
+This outbox/reconciliation path is defined by provider-independent contracts and
+documentation but has no durable implementation.
 
 ## Performance and reliability
 
@@ -244,13 +287,34 @@ plan publication must all be safe to retry by `jobId` and task step. See
 - Invalid input is rejected before a job is queued, with structured field issues.
 - A proven infeasible solve completes successfully as business data and includes
   diagnosis. It does not run a relaxed-constraint solve.
-- Solver `UNKNOWN`, time limit without a solution, model failure, task timeout, or
-  verifier disagreement becomes `ERROR` (with a stable machine code).
+- Solver `UNKNOWN`, time limit without a solution, model failure, or verifier
+  disagreement becomes durable `FAILED` and is presented as `ERROR` (with a
+  stable machine code); none is `INFEASIBLE`.
 - A stale completion is retained as a stale job/history item, but cannot update the
   event's current revision or accepted plan.
 - A retried task checks whether its job/step output already exists before writing.
-- A Step Functions failure catch writes a terminal job error. An alarm covers jobs
+- The proposed Step Functions failure catcher/finalizer records the sanitized
+  workflow execution failure and confirms the dispatch outcome. If no valid
+  worker lease exists, it may transition the job directly to terminal `FAILED`.
+  If a valid worker lease is active, it records the failure but does not
+  immediately terminalize the job: the worker may publish a valid, independently
+  verified result with its original token before the original lease expires.
+  That lease is the bounded publication grace period; heartbeats cannot extend it
+  after the failure marker is recorded. If no result publishes before expiry,
+  recovery marks the job `FAILED`, preserves the sanitized workflow failure
+  classification, and clears/fences the worker token. A workflow execution
+  failure is never represented as solver `INFEASIBLE`. This catcher/finalizer is
+  proposed architecture and is not implemented or deployed. An alarm covers jobs
   that remain nonterminal beyond the operational SLO.
+- Each job also has an immutable 10-minute execution deadline from creation.
+  Worker and dispatcher leases are capped at 60 and 30 seconds respectively;
+  worker claims/heartbeats and new result publication require `now` to be before
+  the deadline. Deadline recovery atomically fails overdue nonterminal jobs,
+  fences active tokens and closes pending/claimed outbox work while preserving a
+  confirmed execution record. It preserves any already recorded workflow-failure
+  code. A result committed before the deadline remains valid on later reads. A
+  proposed GSI and scheduled recovery scan must find overdue queued, dispatching
+  and running jobs; no such cloud recovery infrastructure is implemented.
 - A failed or rejected repair never changes the active accepted plan.
 
 ## ₹0 budget and AWS free-usage limits
