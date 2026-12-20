@@ -1,6 +1,6 @@
 # ADR 0005: Frontend hosting and delivery
 
-- **Status:** Accepted target design; Amplify Hosting use is subject to free-plan eligibility, allowance and cost review.
+- **Status:** Superseded by the Phase 17.6.3 Free Plan decision. S3 + CloudFront is the hosting candidate, subject to account/Region/feature and cost verification; Amplify Hosting is not in the reviewed public Free Plan service list.
 - **Date:** 2026-12-18
 
 ## Context
@@ -12,34 +12,35 @@ name Amplify Hosting.
 
 ## Decision
 
-Use Amplify Hosting for the static SPA, subject to eligibility and cost review; branch environments are allowed only if their build and usage remain within approved zero-cost allowances. Route API calls to the authenticated API Gateway
-HTTP API; do not put solver or database credentials in frontend build artifacts.
-Use GitHub Actions OIDC for backend infrastructure/image deployment. Amplify's
-Git integration may build/deploy the frontend directly; avoid having two pipelines
-publish the same frontend artifact.
+Use S3 + CloudFront for the static SPA only if the exact features are eligible
+under the verified Free Plan in the selected project Region and the estimated
+usage remains within available eligible credits. The user-authorized maximum
+out-of-pocket spend is ₹0. Route API calls to the authenticated API Gateway HTTP
+API; do not put solver or database credentials in frontend build artifacts. Use
+one reviewed short-lived deployment identity and avoid long-lived access keys.
 
 ## Alternatives
 
-- S3 + CloudFront: viable and more configurable, but adds direct static hosting
-  configuration and invalidation/release steps.
-- Amplify Hosting with Amplify-managed backend: viable if Gen 2 deployment model
-  and its environment boundaries fit. The Python ARM64 solver and Step Functions
-  may require CDK constructs alongside Amplify resources.
+- Amplify Hosting: not in the reviewed public Free Plan supported-service list;
+  do not select unless updated official/account evidence shows eligible access.
+- Amplify-managed backend: not part of the selected architecture. The Python
+  ARM64 solver and Step Functions require a separate reviewed deployment design.
 - GitHub Actions long-lived access keys: rejected; use short-lived OIDC role
   credentials instead.
 
 ## Consequences
 
-- Configure SPA fallback/rewrite, security headers, API base URL and branch
-  isolation.
+- Configure SPA fallback/rewrite, security headers, API base URL and cache
+  invalidation for the chosen S3/CloudFront distribution.
 - Treat preview deployments and pull-request code as untrusted; do not expose
   production data or privileged deployment roles to fork builds.
 - Choose one owner for frontend deployment to avoid duplicate builds/releases.
-- Custom domain, security features, traffic and hosting-region cost remain to be verified. Initial target market is India and proposed backend Region is `ap-south-1`. Amplify Basic is currently listed at $0 with caps, but connected AWS services are billed separately and allowance exhaustion can pause service.
+- Custom domain, security features, traffic and hosting-region cost remain to be verified. Initial target market is India and proposed backend Region is `ap-south-1`. S3 and CloudFront are listed in the reviewed Free Plan service set, but account-specific feature access and usage cost are unverified. Available credits may be used only for eligible project usage; out-of-pocket spend is ₹0.
 
 ## Remaining implementation decisions
 
-- Choose one deployment pipeline (Amplify Git integration or reviewed CI artifact publishing).
+- Choose one reviewed pipeline for publishing static artifacts to S3 and
+  invalidating CloudFront, with no paid-only identity or hosting feature.
 - Define which branches/environments can access synthetic versus real wedding data.
 - Review custom domain, security-header and abuse-protection requirements and added costs.
 

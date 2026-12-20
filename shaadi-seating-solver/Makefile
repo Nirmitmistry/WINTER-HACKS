@@ -18,8 +18,8 @@ test:
 	cd "$(SOLVER_DIR)" && .venv/bin/pytest
 
 lint:
-	cd "$(SOLVER_DIR)" && .venv/bin/ruff check seating application.py service.py workflow.py handlers tests ../scripts/smoke_test_solver.py
-	cd "$(SOLVER_DIR)" && .venv/bin/mypy --strict seating application.py service.py workflow.py handlers ../scripts/smoke_test_solver.py
+	cd "$(SOLVER_DIR)" && .venv/bin/ruff check seating application.py aws_config.py aws_repository.py aws_runtime.py aws_snapshot_store.py cloud_http.py durable_store.py identity.py service.py snapshot_store.py workflow.py workflow_engine.py handlers tests ../scripts/smoke_test_solver.py ../scripts/smoke_test_worker.py
+	cd "$(SOLVER_DIR)" && .venv/bin/mypy --strict seating application.py aws_config.py aws_repository.py aws_runtime.py aws_snapshot_store.py cloud_http.py durable_store.py identity.py service.py snapshot_store.py workflow.py workflow_engine.py handlers ../scripts/smoke_test_solver.py ../scripts/smoke_test_worker.py
 	@if [ -f package.json ]; then npm run lint; else echo "No package.json yet; skipping TS lint"; fi
 
 check: lint test

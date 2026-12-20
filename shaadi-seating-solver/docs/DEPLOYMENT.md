@@ -1,85 +1,80 @@
-# Solver Deployment Assessment
+# Deployment status
 
-This document separates the Python code that exists from a recommended AWS execution design. It does not deploy resources or claim that the proposed design has passed an AWS packaging or runtime smoke test.
+This document is a concise index to the current local verification and proposed
+cloud deployment work. **No AWS resources have been created and no AWS deployment
+has been tested.** A local Linux ARM64 container pass does not prove Lambda
+runtime compatibility or satisfy the project's ₹0 budget.
 
-## Current implementation
+## Verified locally
 
-Implemented today:
+- The React/Vite application has local and cloud API adapters. Local mode is the
+  default and uses the Python HTTP bridge and SQLite. Cloud mode and Cognito
+  initialization are client-side integrations only; there is no configured
+  Cognito pool or cloud API server.
+- A Python 3.12 ARM64 Lambda base image is built with pinned OR-Tools dependencies.
+  The local Docker smoke suite imports the handler and CP-SAT, solves the 400
+  guest fixture, checks repair/infeasibility/error mappings, and independently
+  verifies assignments. The documented image is 1,116,064,532 bytes uncompressed;
+  the 400-guest handler run was 19,774.1 ms with 202.1 MiB process RSS.
+- These results were measured on local Docker Desktop for Linux ARM64, not in
+  Lambda. See [Docker verification](DOCKER_VERIFICATION.md).
 
-- Pure Python solver core in `solver/seating/`, including parsing/validation, hall physics, CP-SAT optimization, independent verification, repair, explanation, and diagnosis.
-- OR-Tools is pinned as `ortools==9.15.6755`; `solver/requirements.lock` pins its runtime dependency closure for Python 3.12 on Linux ARM64.
-- Local pytest, Ruff, and strict mypy commands through `make check`.
-- A Lambda Python 3.12 ARM64 `Dockerfile`, a reproducible image build script, and a fixture smoke-test script are present.
+## Not implemented or verified in AWS
 
-Not implemented today:
+- No authenticated cloud API routes or durable repository are deployed or live.
+  Provider-independent ownership checks and safe HTTP errors are implemented;
+  the AWS-shaped handlers are fake/local tested. JWT verification remains an
+  injected boundary without a production Cognito/JWKS implementation.
+- DynamoDB/S3 adapters now exist as provider-injected code with deterministic
+  fake-client tests. No AWS call, table/index/bucket creation, real transaction,
+  or cloud persistence integration has been tested. Cloud dispatch, deadline
+  scheduling and deployed job-result publication remain unimplemented.
+- Phase 18.7 adds `aws_runtime.py` composition plus separate API Gateway HTTP
+  API v2 and IDs-only worker Lambda entry points. Runtime construction requires
+  explicit storage configuration, an injected credential verifier, and an
+  injected execution starter. The entry points return a safe unconfigured
+  response until trusted bootstrap installs a complete runtime. They apply the
+  existing 1 MiB request limit and refuse to start when Lambda reports less
+  than one second remaining; Lambda's configured hard timeout and recovery
+  behavior still require deployment-level verification.
+- No Cognito/JWKS verifier or Step Functions starter is implemented. API and
+  worker handlers are mock-tested with local dependencies, not live AWS. The
+  worker must not be publicly routable; its Lambda resource policy must restrict
+  invocation to the exact approved workflow service/state machine before use.
+- Step Functions, cloud worker/verifier/failure-finalizer resources, IAM, ECR
+  repository, Amplify Hosting deployment, monitoring, and backups.
+- Actual account-plan eligibility, Free Plan credits, feature access, Mumbai
+  quotas/prices, cold starts, Lambda performance, concurrency, or end-to-end
+  cloud behavior.
 
-- A thin API Gateway proxy compatible entry point exists at `solver/handlers/api.py`; it uses only the Python standard library.
-- The image build and smoke-test scripts have not completed successfully in this environment because Docker/Buildx is unavailable. No image artifact or image-size measurement is available.
-- No Amplify `backend.ts`, data schema, function resources, IAM policy, or Step Functions definition. `amplify/README.md` documents an intended layout only.
-- No React app implementation in `src/`; `src/README.md` describes the intended layout.
-- No deployed AWS compatibility test for the OR-Tools wheel, native libraries, cold start, memory, or solve duration.
+The provider-independent workflow/service contracts are implemented by the
+separate local SQLite repository and by new DynamoDB/S3 adapter modules. Local
+fake-client tests exercise request construction and selected adapter behavior;
+they are not evidence of real DynamoDB atomicity, S3 policy, or AWS runtime
+compatibility. The normal Python development server still uses the local
+SQLite adapter and never selects the cloud adapter.
 
-The AWS architecture in [ARCHITECTURE.md](ARCHITECTURE.md) and [WORKFLOWS.md](WORKFLOWS.md) is therefore a design target, not an existing deployable system. In particular, the docs describe Lambda functions, state machines, API behavior, and a 120-second Lambda setting that have not been provisioned here.
+The explicit composition module is `solver/aws_runtime.py`; it does not read
+environment variables or create clients during import. `create_aws_runtime_from_environment`
+validates only the required non-secret names and then delegates to the existing
+standard-credential-chain factory. Trusted bootstrap code must call
+`configure_lambda_runtime` with the complete composition. Missing bootstrap,
+credentials, verifier, or execution starter fails closed; there is no SQLite
+fallback. API events must use HTTP API payload format `2.0`; the adapter carries
+`rawQueryString` into the shared route parser. The worker accepts only
+`jobId` and `generation`, and durable inputs are loaded by the fenced workflow
+engine. The handlers are not deployment-ready without the account-specific
+JWT verifier, invocation policies, timeout settings, and workflow integration.
 
-## AWS compatibility assessment
+## Required review before any AWS work
 
-### Compute and timing
+Read [deployment readiness](DEPLOYMENT_READINESS_REPORT.md), [cost estimate](AWS_COST_ESTIMATE.md), and [deployment plan](DEPLOYMENT_PLAN.md). The proposed initial region is Mumbai (`ap-south-1`) but is not confirmed for this account or all required features. The user authorizes available credits only for eligible Free Plan usage; out-of-pocket spend is ₹0. Private account/feature verification and approval of the exact resource list remain mandatory. No Paid Plan upgrade or paid-only feature is authorized.
 
-CP-SAT is CPU-intensive and the default problem option gives a 20-second time budget per solve. Repair currently uses a shorter bounded budget for repair tiers. AWS Lambda supports up to 10,240 MB memory, allocates CPU in proportion to configured memory, and provides approximately one vCPU at 1,769 MB. Its current maximum function timeout is 1,800 seconds. A synchronous Lambda invocation accepts and returns up to 6 MB each. These service ceilings are not performance guarantees; actual 400-guest latency, memory, and concurrency remain unmeasured in Lambda. See the [Lambda quotas](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html) and [Lambda memory configuration](https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html).
-
-`Options.workers` should be benchmarked together with Lambda memory/CPU. Do not assume that two CP-SAT workers are faster or available on a small memory setting. Record wall time, peak memory, cold-start duration, status, and verifier result in an AWS smoke run. Keep CP-SAT’s `timeLimitSec` below the Lambda timeout with room for import/startup, normalization, verification, and serialization. A timeout/unknown solver result must remain `error`; it must not become infeasible.
-
-### Packaging and native dependencies
-
-OR-Tools includes native code, so deployment must use a compatible Python 3.12 Lambda runtime, Linux ABI, and target architecture. Build the package inside a Lambda-compatible environment and verify it can import `ortools.sat.python.cp_model` in the actual runtime. The dependency is pinned, but the repository does not yet build or size an artifact.
-
-Lambda ZIP packages are limited to 50 MB for direct upload (larger uploads use S3) and 250 MB uncompressed including layers. Lambda container images support up to 10 GB uncompressed. Given OR-Tools native dependencies and the missing package measurement, a Lambda container image is the lower-risk initial packaging candidate; a ZIP/layer bundle remains possible only if a real built artifact fits and imports cleanly. This is a recommendation, not a measured blocker. See [Lambda deployment package quotas](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html) and [Python container image deployment](https://docs.aws.amazon.com/lambda/latest/dg/python-image.html).
-
-The image uses the immutable AWS Lambda Python 3.12 ARM64 base-image tag `public.ecr.aws/lambda/python:3.12.2026.12.15.17-arm64`. Buildx targets `linux/arm64` and disables provenance metadata as required by AWS for Lambda container images. Runtime dependency versions are pinned in `solver/requirements.lock`; development dependencies are excluded from the image. The lock contains the OR-Tools dependency closure, including NumPy, pandas, protobuf, dateutil, and tzdata.
-
-From the repository root, with Docker and Buildx installed:
+To reproduce the existing local image check, with Docker Desktop running:
 
 ```bash
 ./scripts/build_solver.sh
 ./scripts/smoke_test_solver.sh
 ```
 
-The build script loads the image locally as `shaadi-seating-solver:py312-arm64` and reports its uncompressed image size. The smoke script runs inside the built Lambda base image, imports the handler and CP-SAT, invokes the handler with the 400-guest fixture, independently verifies the returned assignment, and reports Python/platform, import duration, solve duration, solver time, and peak process RSS where available. Override the image with `SOLVER_IMAGE=...`; override the fixture with `FIXTURE=...`.
-
-For a host-only smoke run (not Linux packaging validation), use:
-
-```bash
-cd solver
-.venv/bin/python ../scripts/smoke_test_solver.py --fixture ../fixtures/wedding_400.json
-```
-
-These commands have **not** completed in the current environment because Docker is not installed. A local macOS Python run is not a substitute for the ARM64 Linux image build and smoke test, and no deployment compatibility claim is made. After the local image smoke passes, still run a deployed Lambda smoke test for AWS cold start, memory, timing, and configuration.
-
-### Synchronous versus asynchronous requests
-
-A direct synchronous call is technically possible for a single solve when measured duration is below the client/API integration deadline and the response remains small. It is a poor default for the product flow: users need a durable job state, repair may invoke multiple solves and diagnostics, API client deadlines are shorter and less predictable than Lambda’s maximum, and a timed-out client would not know whether a plan completed.
-
-Recommended, **proposed** flow:
-
-1. An authenticated application API validates and stores the request and creates a plan/job identifier.
-2. It starts an AWS Step Functions **Standard** workflow asynchronously and returns `{planId, status: "RUNNING"}` promptly.
-3. The workflow invokes thin Python Lambda tasks for normalization/solve/repair/verification and a persistence task; it stores terminal `READY`/`PROPOSED`, `INFEASIBLE`, or `ERROR` state for the UI to query or subscribe to.
-4. The workflow treats proven infeasibility as a successful business outcome and timeouts/technical failures as `ERROR`.
-
-Standard workflows fit variable-duration work better than Express’s five-minute execution ceiling; Standard task/runtime quotas are much longer, although each state input and output remains limited. Step Functions currently limits each task, state, and execution input/output to 256 KiB of UTF-8 data. The measured 400-guest problem plus solution is about 59.2 KiB, so the current fixture fits inline. Retain headroom and pass S3 keys rather than full payloads as data grows or approaches 200 KiB. See [Step Functions service quotas](https://docs.aws.amazon.com/step-functions/latest/dg/service-quotas.html) and [Step Functions best practices](https://docs.aws.amazon.com/step-functions/latest/dg/sfn-best-practices.html).
-
-The API must be asynchronous at its boundary even if each worker task is a synchronous Lambda invocation. Progress, retries, cancellation, idempotency, ownership checks, and result persistence need explicit contracts before implementation.
-
-## Proposed initial settings to benchmark
-
-The existing architecture document proposes 3,008 MB memory and a 20-second CP-SAT budget. Treat these as initial benchmark settings, not validated production values. Benchmark at least the 400-guest fixture, an infeasible wheelchair/draught case, and a repair case in the selected runtime. Record the configured worker count and architecture with results. Use the lowest memory/worker configuration that meets a documented latency target with margin and always run `verify` before saving an assignment.
-
-## Deployment blockers before frontend integration
-
-1. Build the application adapter and define transport request/result/error envelopes from [API_CONTRACT.md](API_CONTRACT.md), including a JSON serializer for `RepairResult`.
-2. Add a reproducible Python 3.12 Lambda package or container image and test native OR-Tools imports in the target architecture.
-3. Implement and test the Amplify resources, API authorization, least-privilege IAM, Step Functions workflows, persistence, and terminal status reporting. Do not expose guest names in logs.
-4. Run cloud smoke tests for cold starts, 400-guest solve/repair timing, memory, retries, timeout/error reporting, independent verification, and payload sizes.
-5. Define frontend-facing status polling/subscription and planner approval for `PROPOSED` repairs before a frontend consumes results.
-
-No AWS resources were created or modified for this assessment.
+No command in this document deploys infrastructure.

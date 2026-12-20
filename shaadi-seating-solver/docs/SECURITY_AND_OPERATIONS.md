@@ -1,6 +1,6 @@
 # Security and operations proposal
 
-**Status: approved target security requirements; not implemented or deployed. Initial AWS spending authorization is ₹0. Guest names, ages,
+**Status: approved target security requirements; not implemented or deployed. Available credits are authorized only for eligible Free Plan project usage; out-of-pocket spend is ₹0. Guest names, ages,
 household relations, accessibility needs, table assignments and family rules are
 personal/sensitive event data. Treat the entire event snapshot and solver result
 as confidential.
@@ -12,18 +12,42 @@ counts. Do not log exception messages, `logger.exception` tracebacks, chained
 causes, SQL statements, request/response bodies, or guest/event snapshots. The
 service suppresses raw causes in displayed exception tracebacks and retains only
 the internal exception class name as a diagnostic category; do not add the raw
-cause back to client responses or logs. These helpers are implemented, but no
-cloud HTTP error mapper or production logging configuration exists yet.
+cause back to client responses or logs. These helpers are implemented. The
+provider-independent HTTP handler maps safe service errors but does not add
+operational logging or production logging configuration.
 
 ## Authentication and authorization
 
+The provider-independent service boundary is implemented in
+`solver/identity.py`: a `CredentialVerifier` protocol and
+`TrustedIdentityBoundary` convert an untrusted credential into a
+`VerifiedPrincipal`. The boundary itself does not parse or verify JWTs; the
+injected verifier must establish signature, issuer, audience, expiry, and token
+purpose/permission validity. `CloudApplicationService` requires that principal
+and derives the event owner from its subject. The provider-independent
+`CloudHttpApplication` extracts the bearer credential and invokes the injected
+boundary. No verifier implementation or Cognito/API Gateway integration exists,
+so no live cloud request is authenticated by this repository today. A deployed
+transport must pass only
+identity evidence from a trusted authentication component, never claims or
+owner IDs from request JSON, query parameters, or ordinary headers.
+
+Local development remains explicitly separate: the local HTTP bridge calls the
+solver/local SQLite path and does not construct a cloud principal or require
+cloud credentials. Do not treat local requests as authenticated cloud calls.
+
 The cloud-independent application service in `solver/service.py` is implemented:
-it requires an injected `CallerIdentity` before repository access and performs
+it requires an injected `VerifiedPrincipal` before repository access and performs
 owner-scoped reads and writes through repository interfaces. The identity is only
 trusted when supplied by an outer verified-authentication boundary. The service
 does not verify JWTs, inspect HTTP headers, or accept an owner from request data.
 The local development HTTP/SQLite adapter does not use this service and remains
-unauthenticated for local use; neither it nor the service is a deployed cloud API.
+unauthenticated for local use. The separate cloud HTTP handler is not deployed.
+
+The cloud HTTP handler emits CORS headers only for exact origins supplied by
+deployment configuration. It does not use wildcard origins or credentialed
+cookies. Preflight permits only JSON, authorization, revision and idempotency
+headers; deployment must configure the frontend origin allowlist.
 
 - Cognito User Pool authenticates planners. Use short-lived access tokens with
   TLS-only API access; use the API Gateway HTTP API JWT authorizer to check token
@@ -55,24 +79,103 @@ unauthenticated for local use; neither it nor the service is a deployed cloud AP
 See [API Gateway JWT authorizers](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-jwt-authorizer.html)
 and [Cognito access to API Gateway](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-accessing-resources-api-gateway-and-lambda.html).
 
+For cloud mode, the React client is implemented to obtain a Cognito User Pool
+access token through Amplify Auth and send it as a bearer token. Amplify session
+retrieval performs supported token refresh; after a `401`, the client forces at
+most one refresh and retries the original request once. If refresh fails or the
+retry also returns `401`, it clears authenticated in-memory state and requires
+sign-in. The provider-independent cloud HTTP handler exists, but no cloud API
+server or API Gateway authorizer is deployed, so JWT verification and owner
+authorization have not been exercised against live cloud infrastructure.
+When deployed, API Gateway must validate the JWT and the backend must use only
+the verified `sub` claim for ownership. Handle `401` as missing/invalid/expired authentication,
+`403` only for a non-resource permission, hidden cross-owner resources as the
+same `404` as nonexistent resources, and `429` with the documented `Retry-After`
+delay. See [CLOUD_API_CONTRACT.md](CLOUD_API_CONTRACT.md), which is canonical for
+these transport rules.
+
+`VITE_COGNITO_USER_POOL_ID`, `VITE_COGNITO_USER_POOL_CLIENT_ID`, and
+`VITE_AWS_REGION` are required only for explicit cloud mode. They are public
+configuration identifiers, not credentials; never put passwords, client
+secrets, or access/refresh tokens in Vite variables. The pool ID determines its
+Region in Amplify's Cognito configuration, and the explicit Region setting is
+checked against that pool ID. No real pool is configured in the repository.
+
+Local development remains a separate, unauthenticated loopback-only Python
+bridge and SQLite mode. It does not use Cognito, AWS credentials or cloud
+resources. Local mode remains the default and does not load or configure the
+Amplify Auth module. Cloud mode fails closed if its API URL or Cognito settings
+are missing, and cloud errors never fall back to local routes. This frontend
+integration does not implement Cognito resources, cloud JWT verification, or a
+deployed cloud API. See [PRODUCTION_ARCHITECTURE.md](PRODUCTION_ARCHITECTURE.md).
+
 ## IAM and service boundaries
 
-Use separate execution roles for API, solver, verifier, finalizer and deployment.
-Each runtime role can access only the exact environment's table/index, state
-machine, S3 prefix, KMS key and named Lambda integrations it needs. The API role
-may start only the relevant state machines; the state machine may invoke only the
-named worker/verifier/finalizer functions. The solver should not have Cognito
-administration or broad event enumeration permissions. Avoid wildcard actions and
-resources; use IAM conditions for event partition keys where practical, and keep
-application ownership checks regardless.
+Use separate execution roles for API, worker, dispatcher, verifier/finalizer and
+deployment. These are proposed roles, not created or tested. The API role only
+serves authenticated application operations and atomically writes job/outbox
+records; it does not start workflows or invoke solver functions. A future
+dispatcher role may start only the exact approved state machine. The state
+machine execution role may invoke only named worker/verifier/finalizer
+functions. The solver should not have Cognito administration or broad event
+enumeration permissions. Avoid wildcard actions and resources; use IAM
+conditions for event partition keys where practical, and keep application
+ownership checks regardless.
+
+Phase 18.6–18.7 code issues DynamoDB `GetItem`, `Query` and `TransactWriteItems`
+requests, plus S3 `PutObject`, `GetObject` and bounded `ListBucket` requests for
+orphan-candidate reporting. DynamoDB transaction IAM authorization is based on
+the underlying item actions: `GetItem`, `PutItem`, and `ConditionCheckItem` for
+this adapter's current transaction write set. The exact authorization mapping
+is described in the [DynamoDB transaction IAM guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html).
+
+Future role split (proposed only; no policy is created or tested):
+
+| Runtime role | Minimum actions for current code | Resource scope |
+|---|---|---|
+| API Lambda execution role | `dynamodb:GetItem`, `dynamodb:Query`, `dynamodb:PutItem`, `dynamodb:ConditionCheckItem`; `s3:GetObject`, `s3:PutObject` | One exact table and its owner-list/event-query index ARNs; object ARNs under the one configured environment snapshot prefix |
+| Worker Lambda execution role | `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:ConditionCheckItem`; `s3:GetObject`, `s3:PutObject` | One exact table; same environment snapshot prefix |
+| Separate cleanup/recovery role, if later added | Only the exact scan/recovery actions required by its implementation; `s3:ListBucket` with a managed-prefix condition; deletion only after a separately reviewed feature exists | Exact table/index and bucket/prefix; no broad account resources |
+
+Do not grant either API or worker role `s3:DeleteObject`, `s3:ListAllMyBuckets`,
+Cognito administration, or broad table access. Any Step Functions execution role
+is separate and may invoke only named functions. The worker Lambda resource-based
+policy must allow invocation only from the exact approved Step Functions state
+machine ARN; do not attach a public function URL or API route. API Gateway's
+resource-based invoke permission must likewise be scoped to the exact API/stage
+and route. AWS documents that service invocation requires a Lambda resource-based
+permission for `lambda:InvokeFunction` ([Lambda permissions](https://docs.aws.amazon.com/lambda/latest/dg/concepts-basics.html#permissions)).
+
+`AWS_REGION`, `SEATING_DDB_TABLE`, `SEATING_SNAPSHOT_BUCKET`, and optional
+`SEATING_SNAPSHOT_PREFIX` are configuration only, never credential inputs. The
+factory lazily uses the standard AWS credential-provider chain when explicitly
+called. Phase 18.7 adds provider-specific composition and fail-closed Lambda
+entrypoint modules, but not Cognito verification, any IAM policy, account
+bootstrap, deployment, or live invocation test.
+
+The S3 adapter requests server-side encryption `AES256` and conditional create
+(`If-None-Match: *`) and validates read-back SHA-256 and length. AWS bucket
+configuration must separately enforce Block Public Access, disabled ACLs,
+service-managed encryption, retention/versioning choices and ownership policy.
+The current code does not set lifecycle, versioning, bucket policy, KMS, or
+object deletion. It reports bounded orphan candidates only; cleanup is a
+separate reviewed operation after an authoritative reference scan.
 
 For workflow failure recovery, the worker repository must reject heartbeat
 updates once the matching terminal execution failure is recorded. Preserve the
 original worker token and expiry only as a bounded verified-result publication
 window; allow publication only with that token before expiry, then clear/fence it
 atomically during recovery. Publication must also be before the absolute job
-deadline. These are required future repository conditions, not
-implemented cloud controls.
+deadline. Phase 18.6 implements the conditional transitions in injected
+DynamoDB-adapter code and tests their request construction with a local fake;
+these are not deployed or verified cloud controls.
+
+The API and worker Lambda wrappers refuse to begin work if the Lambda context
+reports less than one second remaining. This is only an entry guard: Lambda's
+configured hard timeout can still interrupt an in-progress operation. Configure
+timeouts and reserved concurrency at deployment, then verify that worker
+timeouts leave enough lease/deadline recovery margin. No Lambda timeout or
+resource policy is currently configured.
 
 The provider-independent workflow policy sets a 60-second maximum worker lease,
 a 30-second maximum dispatcher lease, and an immutable 10-minute job deadline
@@ -100,10 +203,12 @@ same repository transaction. A stale token/epoch pair must make no changes.
 Deadline recovery must compare the current epochs and any active token/expiry
 pairs while closing outbox work; a trusted finalizer for an already-confirmed
 execution checks its exact execution identity and confirmed epoch. These are
-provider-independent requirements for a future adapter, not deployed AWS
-controls. The local transition test issuer is deterministic and is not a
-cryptographic token implementation. Do not log request IDs, lease tokens, or
-guest data.
+provider-independent requirements implemented by the adapter code, not deployed
+AWS controls. The adapter calls Python's cryptographically secure token issuer
+inside the repository process; fake tests do not prove an AWS deployment's
+runtime entropy source. The local transition test issuer is deterministic and is
+not a cryptographic token implementation. Do not log request IDs, lease tokens,
+or guest data.
 
 GitHub Actions should assume a short-lived deployment role through OIDC restricted
 to the expected repository and branch/environment. Do not store AWS access keys in

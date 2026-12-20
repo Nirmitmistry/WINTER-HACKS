@@ -20,3 +20,29 @@ amplify_outputs.json
 *.swp
 
 .env
+.env.*
+
+# Local credentials and private key material
+.aws/
+**/.aws/
+**/credentials
+**/credentials.*
+**/secrets.json
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local application databases and journals
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Local test coverage output
+.coverage
+.coverage.*
+htmlcov/
+.tox/

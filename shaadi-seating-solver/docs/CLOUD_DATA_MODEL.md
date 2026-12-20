@@ -1,20 +1,30 @@
 # Cloud data model proposal (DynamoDB)
 
-**Status: approved target storage design; not implemented. This does not alter `DATA_MODEL.md` or the local SQLite schema. Initial AWS spend authorization is ₹0; cost feasibility is unproven.**
+**Status: approved target storage design with provider-injected DynamoDB/S3 adapter code now implemented locally in Phase 18.6. No AWS resources, indexes, buckets, or runtime integration have been created or tested. This does not alter `DATA_MODEL.md` or the local SQLite schema. Available credits are authorized only for eligible Free Plan usage; out-of-pocket spend is ₹0. Cost and account/Region eligibility remain unverified.**
 
 The cloud-independent service/repository protocols in `solver/service.py` and
 provider-independent workflow records/transitions in `solver/workflow.py` are
-implemented and tested locally with in-memory repositories. This DynamoDB layout
-and all production storage adapters remain proposed and unimplemented.
+implemented and tested with in-memory repositories. Phase 18.2 adds
+`SQLiteDurableRepository` plus filesystem snapshots as a separate local contract
+adapter. `DynamoDBRepository`, `S3SnapshotStore`, and the explicit runtime
+factory are implemented against injected client protocols and deterministic
+fakes. They have not been exercised against AWS; IAM, table/index definitions,
+bucket policy, quotas, retries, transaction behavior, and deployed runtime
+compatibility remain unverified.
 
 The cloud API stores the canonical solver `Problem` as one immutable event-revision
 snapshot. This matches the current app, which loads and edits an entire event
-problem. The application checks encoded item size before writing. DynamoDB items
+problem. The current adapter stores immutable snapshots in S3 before writing
+metadata pointers; it does not yet choose inline versus S3 by size. DynamoDB items
 are limited to 400 KB; the application budget is 350 KiB to leave room for keys,
-attribute names and later schema fields. Larger snapshots use a private S3 object
-and a small pointer in the revision item. The checked-in 400-guest fixture is
-98,750 bytes as a JSON file; production snapshots must still be measured after
-canonical serialization. See [DynamoDB constraints](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Constraints.html).
+attribute names and later schema fields. The checked-in 400-guest fixture is
+98,750 bytes as pretty-printed JSON, but its canonical compact JSON is 58,825
+bytes. Represented as a DynamoDB Map/List, a representative revision item is
+estimated at 45,004 bytes (about 44 KiB after write-unit rounding), including
+keys, metadata and digest. This is a local recursive sizing estimate, not a
+DynamoDB service measurement; measure the exact production item before deployment.
+See [DynamoDB constraints](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Constraints.html)
+and [the cost optimization investigation](DYNAMODB_COST_OPTIMIZATION.md).
 
 ## Table and keys
 
@@ -38,7 +48,7 @@ canonical data model; display names are never keys.
 | Verification result | `EVENT#{eventId}` | `VERIFY#{verificationId}` | Immutable verifier outcome bound to job, source revision and candidate digest |
 | Repair proposal/history | `EVENT#{eventId}` | `REPAIR#{createdAt}#{repairId}` | Immutable request/base/result references with conditional pending-to-decision state |
 | Plan decision | `EVENT#{eventId}` | `DECISION#{createdAt}#{decisionId}` | Append-only accept/reject audit record |
-| Idempotency record | `ACTOR#{actorSub}` | `IDEMP#{scopeHash}` | Operation/event/key digest, request hash and resulting job ID; expires under approved retention |
+| Idempotency record | `ACTOR#{actorSub}` | `IDEMP#{scopeHash}` | Operation/event/key digest, request hash and resulting resource type/ID; expires under approved retention |
 | Dispatch outbox | `EVENT#{eventId}` | `OUTBOX#{jobId}#{generation padded to 4 digits}` | Conditional pending/lease/confirmed/dead lifecycle |
 
 Owner-scoped access patterns are mandatory. The authoritative event-list
@@ -84,9 +94,50 @@ The provider-independent persistence records are `EventHeadRecord`,
 `RepairProposalRecord`, `PlanDecisionRecord`, `JobRecord`, `IdempotencyRecord`, and
 `DispatchOutboxRecord` in `solver/workflow.py`. `solver/service.py` retains
 application-facing `EventRecord`, `PlanRecord`, and `RepairRecord` DTOs. These
-records define the adapter boundary but are not DynamoDB items or a durable
-adapter. The immutable snapshot/decision relationships below map to the described
-base-table items; no cloud persistence implementation is present.
+records define the adapter boundary but are not themselves DynamoDB items. The
+separate `SQLiteDurableRepository` implements the service/workflow contracts
+for local development using a transactional SQLite state row and filesystem
+snapshots. Phase 18.6 adds DynamoDB adapter code for these protocols;
+deterministic fake tests do not prove service transaction semantics or AWS
+compatibility.
+
+## Phase 18.6 adapter mapping and limits
+
+The checked-in repository uses one `PK`/`SK` table and expects four GSIs:
+
+| Index | Sparse records and attributes | Purpose |
+|---|---|---|
+| GSI1 | Event head: `GSI1PK=OWNER#{ownerSub}`, `GSI1SK=EVENT#{eventId}` | Owner event listing (eventually consistent; each head is rechecked) |
+| GSI2 | Pending/claimed outbox: `GSI2PK=OUTBOX#{shard}`, `GSI2SK={dueEpoch}~{jobId}~{generation}` | Bounded dispatcher candidate scan |
+| GSI3 | Nonterminal jobs: `GSI3PK=JOB-DEADLINE#{shard}`, `GSI3SK={deadline}~{jobId}` | Deadline recovery candidate scan |
+| GSI5 | Running jobs with leases: `GSI5PK=WORKER-LEASE#{shard}`, `GSI5SK={expiry}~{jobId}` | Expired worker recovery candidate scan |
+
+The adapter also uses a base-table `PLANVERSION` item per event to allocate
+unique plan versions transactionally, `LOOKUP#{entity}#{id}/ROOT` items for
+direct plan/repair/job lookup, and event-partition
+`CLAIM#{leaseType}#{jobId}#{requestId}` items as non-reusable claim records.
+GSI4 is not used by current direct lookup. Indexes must be provisioned with
+these exact keys before use; code does not create them. Query scans are capped
+at 20 pages of at most 100 items per query/shard and fail when a bound is
+exceeded. Current service protocols return whole lists, so cursor pagination is
+not implemented by this adapter; more than 10,000 query results fail safely
+rather than truncate. The API cursor contract needs a repository paging
+extension before production-scale history use.
+
+Every snapshot is written to the configured S3 bucket before metadata points to
+it. The local adapter uses `If-None-Match: *`, requests `AES256` server-side
+encryption, reads the object back, and verifies SHA-256 and byte count. Keys are
+content addressed under `{prefix}/events/{eventId}/sha256/{digest}.json`. The
+adapter lists bounded orphan candidates but exposes no delete method. Cleanup
+requires a complete live-reference set and conservative grace period; versioning,
+public-access block, lifecycle, retention and bucket policies remain deployment
+work and are not configured by these modules.
+
+The runtime factory accepts explicit region/table/bucket/prefix configuration,
+imports boto3 only when explicitly called, and otherwise uses the standard
+credential-provider chain. Tests inject clients. The Lambda Python base image
+supplies boto3; no package was added to the solver lock. The factory does not
+configure authentication, IAM, table/index creation, retries or AWS resources.
 
 ## Example items
 
@@ -197,7 +248,7 @@ only to the exact candidate digest and source revision it checked.
 An outbox item contains `jobId`, `generation`, `status`, `attemptCount`,
 `availableAt`, deterministic `executionName`, optional lease token/epoch/request
 ID/expiry, and a stable sanitized `lastErrorCode`. A claim-request item is keyed
-by `PK=OWNER#{ownerSub}`, `SK=CLAIM#{requestId}` and stores event/job IDs,
+by `PK=EVENT#{eventId}`, `SK=CLAIM#{leaseType}#{jobId}#{requestId}` and stores event/job IDs,
 generation, lease type, epoch, opaque token and issue time. The repository
 injects `ownerSub` from the verified identity and never trusts a payload field.
 The request ID is unique for the owner and is never rebound to another scope.
@@ -293,6 +344,17 @@ referenced revision objects.
 
 ## Idempotency
 
+The cloud API also defines owner-scoped event-creation idempotency in
+`CLOUD_API_CONTRACT.md`. The proposed event-create idempotency record uses
+`(ownerSub, "event-create", key)` as its namespace and stores the canonical
+fingerprint of normalized name, date and complete problem plus the resulting
+event ID. In one `TransactWriteItems` operation, create the event head, immutable
+revision 1 and idempotency record. A matching retry returns that event; a changed
+fingerprint conflicts. The current `CloudApplicationService.create_event` and
+`EventRepository` protocol do not implement this idempotency operation, so a
+future cloud repository/transport extension is required. This proposal does not
+change local HTTP or SQLite behavior.
+
 Require an `Idempotency-Key` for solve and repair creation. Define the namespace as
 `(verified owner sub, event ID, operation, client key)`. Derive `scopeHash` from a
 canonical encoding of `(event ID, operation, client key)` and hash the raw key
@@ -306,20 +368,22 @@ returns `409 idempotency_key_reused`.
 The application service defines `create_or_get_job` as one atomic repository
 operation. For an existing key, the repository first compares the digest and
 returns the existing job and its original input; for a new key it atomically
-reserves the key, creates the job, immutable input and outbox record, and
-condition-checks event ownership, expected revision, and (for repair) the
+reserves the key, creates the job, immutable input reference and outbox record,
+and condition-checks event ownership, expected revision, and (for repair) the
 currently accepted base plan. A payload mismatch conflicts; a new request with a
-stale revision/base plan conflicts without creating a job. The in-memory test
-repository exercises duplicate concurrency, but no durable adapter currently
-implements these guarantees. The record retention window remains a business and
-operations choice; DynamoDB TTL cleanup is asynchronous, so application logic must
-check expiry rather than relying on immediate deletion.
+stale revision/base plan conflicts without creating a job. `SQLiteDurableRepository`
+exercises these local guarantees using one transactional SQLite state row;
+`DynamoDBRepository` constructs conditional cloud writes for the same contract,
+but its fake tests do not prove service behavior. The record retention window remains a business and operations
+choice; DynamoDB TTL cleanup is asynchronous, so application logic must check
+expiry rather than relying on immediate deletion.
 
 ## Required repository transaction semantics
 
-These are requirements on a future durable adapter, not behavior verified by the
-in-memory test double. Repository methods that publish state must be conditional
-transactions with no partial writes:
+These are required contracts. The local SQLite durable adapter exercises the
+transitions and atomicity with real temporary databases and independent
+connections, but does not prove DynamoDB transaction behavior. Repository
+methods that publish state must be conditional transactions with no partial writes:
 
 - `EventRepository.update_event` must transactionally condition-check the head's
   `ownerSub` and exact `revision`, put the next immutable revision only when its
@@ -342,15 +406,15 @@ transactions with no partial writes:
   and `decision = PENDING`, then transition the decision once. It must not write
   the event head, revision or accepted-plan pointer.
 
-For DynamoDB, implement these checks with `TransactWriteItems`, `ConditionCheck`
+For DynamoDB, the adapter constructs these checks with `TransactWriteItems`, `ConditionCheck`
 or conditional `Put`/`Update` operations on the exact event-head, immutable
 revision, plan and repair keys. Keep the entire acceptance write set in one
 transaction and translate conditional cancellation to a conflict. DynamoDB
 transaction limits, item sizes and any referenced S3 artifact consistency must be
-accounted for. Local tests exercise service semantics and a synchronized in-memory
-double only; they do not prove DynamoDB serialization, transaction capacity, or
-failure behavior. A future adapter needs integration tests against an approved
-test environment before those guarantees can be claimed.
+accounted for. Local tests exercise the separate SQLite adapter and deterministic
+fake DynamoDB client; they do not prove DynamoDB serialization, transaction
+capacity, or failure behavior. This adapter needs integration tests against an
+approved test environment before those guarantees can be claimed.
 
 ### Exact proposed transaction write sets
 
@@ -363,9 +427,10 @@ visible.
 
 | Operation | `TransactWriteItems` actions and conditions |
 |---|---|
+| Event creation | 1. `Put META` with `ownerSub`, revision 1, initial accepted-plan state and sparse owner-list GSI attributes, conditional on absent event key. 2. `Put REV#000000000001` with canonical problem and digest, conditional on absent revision key. 3. `Put IDEMP` in the verified owner's partition for `event-create` and the hashed client key, storing request fingerprint and resulting event ID, conditional on absent idempotency key. A transaction race re-reads the idempotency record: matching fingerprint returns the original event; a different fingerprint conflicts. |
 | Event update | 1. `Put REV#{next}` if absent. 2. `Update META` conditional on `ownerSub=:owner AND currentRevision=:expected`; set next revision and summary/GSI1 values; clear accepted plan ID and version in that same update. |
-| Plan acceptance | Read the head and plan. For a new acceptance: 1. `ConditionCheck PLAN` for same event, `sourceRevision=:expected`, verified feasible result and requested version. 2. `Update META` conditional on owner, `currentRevision=:expected`, and `(acceptedPlanVersion < :version OR attribute_not_exists(acceptedPlanVersion))`; set accepted plan ID/version. 3. `Put DECISION` if absent. If the head already points to this same plan/version, issue a conditional no-op `Update META` requiring owner, expected revision, same accepted plan ID and same version; omit the decision `Put`. A race to a different accepted plan conflicts. An older version conflicts. |
-| Repair acceptance | 1. `Update REPAIR` conditional on same event, `decision=PENDING`, `sourceRevision=:expected` and persisted base plan; set `decision=ACCEPTED`. 2. `ConditionCheck PLAN` for candidate event/source `:expected`, verified feasible result and candidate version. 3. `Put REV#{next}` if absent from the immutable candidate snapshot. 4. `Update META` conditional on owner, `currentRevision=:expected`, `acceptedPlanId=basePlanId`, and nondecreasing plan version; advance revision and accepted candidate pointer/version. 5. `Put DECISION` if absent. These are five distinct items; a later rejection fails because the repair row is no longer pending. |
+| Plan acceptance | Current adapter reads the head and plan. For a new acceptance it conditionally `Put`s the new META pointer, the target PLAN with matching event/source/verified/version, an append-only DECISION, and (when present) the prior accepted PLAN with `accepted=false`. Every write is in one transaction; META compares owner, revision and previous accepted version. Same-plan reacceptance is an idempotent read. Older plan versions conflict. |
+| Repair acceptance | Current adapter: conditionally `Put REPAIR` pending-to-accepted, `Put` candidate PLAN with event/source/verified/version conditions, `Put` prior base PLAN with accepted flag cleared, `Put REV#{next}` if absent, `Put META` conditioned on owner/revision/base plan/base version, and `Put DECISION` if absent. These are six distinct items; all commit in one transaction, and a later rejection fails because the repair row is no longer pending. |
 | Repair rejection | 1. `ConditionCheck META` for owner. 2. `Update REPAIR` conditional on event and `decision=PENDING`, setting `REJECTED`. 3. `Put DECISION` if absent. No event revision or accepted-plan pointer is written. |
 | New solve/repair job | Strongly read the scoped idempotency key first. If absent, transaction: 1. `ConditionCheck META` for owner/current revision and, for repair, accepted base plan. 2. `Put IDEMP` if absent. 3. `Put JOB` as `QUEUED` with `inputId`, immutable `createdAt` and `executionDeadlineAt=createdAt+600s`, `workerEpoch=0`, `dispatcherEpoch=0`, plus active-deadline GSI3 attributes, if absent. 4. `Put INPUT` immutable canonical request if absent. 5. `Put OUTBOX` generation 1 as `PENDING` if absent. If the transaction loses an idempotency race, re-read the key and return the original job/input/deadline only when the request digest matches; otherwise return conflict. |
 | Dispatch claim | For due `PENDING` or expired `CLAIMED`, authenticate and scope a unique claim request ID to owner/event/job/type/generation. Generate an opaque token with a cryptographically secure repository-side RNG, independently of caller-controlled values. In one conditional transaction compare the observed JOB `dispatcherEpoch`, increment it, and write token/epoch/request ID to OUTBOX plus the immutable claim-request record. A matching authenticated retry can retrieve the original grant only after a conditional check confirms the exact lease remains active; a different ID cannot. The retained immutable request record prevents ID reuse after expiry and cannot restore its token. For a new pending generation also enter `DISPATCHING`. Require `executionDeadlineAt > :now`; cap lease at 30 seconds. On an expired claim mark reconciliation-required and inspect the same deterministic execution before any new start, regardless of whether the job moved to `RUNNING` or terminal. |
@@ -375,8 +440,8 @@ visible.
 | Worker retry/recovery | Worker claims require `executionDeadlineAt > :now`, reject requested leases over 60 seconds, and set expiry to `min(:now + requestedSeconds, executionDeadlineAt)`. Heartbeats require the current unexpired token and epoch, no pending workflow failure, `:now < executionDeadlineAt`, and a requested expiry no later than `:now + 60s`; cap the stored expiry at the job deadline. Expired leases recover at `leaseExpiresAt <= :now`: before the absolute deadline they may retry with capped backoff; at/after the deadline they set `FAILED`, clear/fence the worker, and do not enqueue another generation. The original immutable deadline and worker/dispatcher epochs are never reset. |
 | Absolute deadline recovery | Query due active jobs by GSI3, then atomically condition on `executionDeadlineAt <= :now`, a nonterminal state, and the observed worker/dispatcher epochs and any active token/lease pair. Set `FAILED`, clear/fence worker token and expiry, remove active-deadline GSI3 attributes, and preserve any recorded workflow-failure code. A `PENDING` or `CLAIMED` outbox becomes `DEAD` with its dispatcher token cleared; a `CONFIRMED` outbox remains confirmed. Matching repeated recovery is idempotent; terminal outcomes are never replaced. |
 | Job cancellation | 1. `ConditionCheck META` for owner. 2. `Update JOB` conditional on `QUEUED`. 3. `Update OUTBOX` conditional on matching generation and `PENDING`, mark both `CANCELLED`. |
-| Result publication | Recompute SHA-256 from canonical result bytes. For a current successful result: 1. `ConditionCheck META` for owner/current source revision and, for repair, current accepted base plan. 2. `ConditionCheck VERIFY` for matching job/source/digest and `outcome=PASS`. 3. `Put PLAN` immutable result if absent. 4. `Update JOB` conditional on matching active worker token and `workerEpoch`, `leaseExpiresAt > :now`, `executionDeadlineAt > :now`, generation and nonterminal state; set `SUCCEEDED`, solver `resultOutcome`, and result identity/digest. Infeasible uses no verification check and writes diagnosis plus `INFEASIBLE` and `resultOutcome=INFEASIBLE`. Stale results update only JOB to `STALE`, recording the solver result outcome and digest, conditional on the observed mismatch; they publish no visible result. Replays are idempotent only when both the canonical digest and solver outcome match. |
-| Repair proposal finalization | Use distinct `Put CANDIDATE`, `Put PLAN`, and `Put REPAIR` items plus `ConditionCheck META`, `ConditionCheck VERIFY` for matching PASS result, and `Update JOB` for the current unexpired lease. The REPAIR item is `PENDING`; no event revision/head or accepted pointer is changed. If any data is stored in S3, upload immutable objects first and transactionally publish only their references; clean orphaned objects later. |
+| Result publication | Recompute SHA-256 from canonical result bytes. For a current successful result: `ConditionCheck META` for owner/current source revision and, for repair, current accepted base plan; `ConditionCheck VERIFY` for matching job/source/digest and `outcome=PASS`; `Put RESULT`, immutable PLAN, plan ID lookup, and PLANVERSION; optionally `Put` repair and repair ID lookup; and `Put JOB` conditional on matching active worker token/epoch, generation, unexpired lease and deadline. Infeasible writes a result snapshot and INFEASIBLE job state without a PASS verification. A stale outcome is written only by the pure workflow transition. Replays require matching digest and outcome. |
+| Repair proposal finalization | The adapter stores repair candidate/result snapshots in immutable S3 objects and publishes PLAN, REPAIR, their ID lookup items, PLANVERSION, RESULT, and JOB metadata in one conditional transaction with matching META and PASS VERIFY checks. It does not create a separate CANDIDATE DynamoDB item. The REPAIR remains PENDING; no event revision/head or accepted pointer is changed. Uploaded objects that lose a transaction race are only orphan candidates and are never automatically deleted. |
 
 The result-publication write sets do not mutate `META`; its condition is a single
 `ConditionCheck`, with an additional distinct `VERIFY` condition for successful
@@ -388,19 +453,20 @@ and item shapes still need implementation review and AWS integration testing
 before claiming a cloud guarantee.
 
 DynamoDB `TransactWriteItems` supports at most 100 unique items and 4 MB aggregate
-transaction data, with a maximum 400 KB per item. No operation above approaches
-the item-count ceiling, but the complete inline revision plus other transaction
-items must fit the aggregate limit. Transactional writes consume twice normal
-write capacity. The roughly 99 KiB revision item therefore costs approximately
-198 WCU for that item alone, subject to item-size rounding; this excludes other
-transaction items and applicable index writes. The 400-guest snapshot is below
-the item ceiling, but serialization size must be checked before every write.
+transaction data, with a maximum 400 KB per item. No current fixed write set
+approaches the action-count ceiling, but all transaction items must fit the
+aggregate limit. Transactional writes consume twice normal write capacity. The
+estimated 45,004-byte Map/List revision item therefore costs about 88 WCU/WRU
+(44 normal units doubled) for that item alone, subject to exact item-size
+rounding; this excludes other transaction items and applicable index writes.
+The pretty JSON file's 98,750-byte size is not the DynamoDB item size. Check the
+actual DynamoDB representation before every write.
 These AWS limits and estimates are design inputs only; they have not been tested
-against AWS and do not authorize paid use under the ₹0 budget. See [DynamoDB
+against AWS and do not authorize resource creation or out-of-pocket use under the ₹0 budget. Eligible Free Plan credits are authorized subject to private account verification. See [DynamoDB
 transaction API limits](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html)
 and [DynamoDB constraints](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Constraints.html).
 
-## Durable job dispatch recovery (adapter future work, not implemented)
+## Durable job dispatch recovery (adapter code implemented; cloud dispatch unimplemented)
 
 Durable job creation can succeed while `StartExecution` fails or returns an
 uncertain network error. The planned adapter must prevent a permanently queued
@@ -416,11 +482,18 @@ existing start; a confirmed absence releases the lease and allows retry using th
 same generation/name; unknown state remains unresolved and cannot start another
 execution. A bounded retry policy plus a scheduled reconciler
 must find old `QUEUED` jobs without confirmed dispatch and retry or transition
-them to a sanitized terminal dispatch error. The outbox, dispatcher, workflow
-start and queued-job recovery are not implemented in this repository.
+them to a sanitized terminal dispatch error. A DynamoDB outbox repository
+adapter is implemented and fake-tested. A cloud dispatcher, Step Functions
+start, scheduled reconciler and AWS-side integration tests are not implemented.
+The provider-independent local `DurableWorkflowEngine` starts and reconciles
+through an injected `ExecutionStarter` and performs worker/recovery operations
+against `SQLiteDurableRepository`; it does not call cloud workflow services.
 
 The job state machine is provider-independent and implemented in
-`solver/workflow.py`; repository persistence/transactions remain unimplemented.
+`solver/workflow.py`. A separate local SQLite adapter now persists workflow
+records and applies its pure transitions transactionally. A provider-injected
+DynamoDB adapter constructs AWS conditional writes, but they have not been
+tested against AWS; a cloud dispatcher remains unimplemented.
 States are `QUEUED`, `DISPATCHING`, `RUNNING`, `SUCCEEDED`, `INFEASIBLE`,
 `FAILED`, `CANCELLED`, and `STALE`. Terminal states are `SUCCEEDED`,
 `INFEASIBLE`, `FAILED`, `CANCELLED`, and `STALE`. Allowed paths are:
@@ -473,9 +546,10 @@ token only while that exact claim remains active. A different request ID cannot
 retrieve it. Mark completed/expired request records as non-reusable tombstones;
 never issue an old grant after expiry or reclamation. Reusing a request ID with
 a different scope is a conflict. Worker and dispatcher credentials are
-independent. These guarantees require a durable adapter to persist the token
-securely and enforce the full transaction; the local test issuer uses
-deterministic fake tokens only.
+independent. The DynamoDB adapter uses a cryptographically secure token source
+and constructs conditional persistence of the token/epoch/request record. Its
+fake tests do not prove AWS atomicity; the pure transition test issuer uses
+deterministic tokens.
 
 Every lease-owned mutation must carry both the persisted token and its matching
 epoch. The same transaction conditionally checks both against the current JOB or
@@ -485,8 +559,8 @@ reconciliation and failure. An old token/epoch pair, or an old token paired with
 a newer epoch, cannot mutate a reclaimed lease. Recovery scan updates compare
 the epochs and active token/lease pairs from the current item; finalizer writes
 for an already-confirmed execution instead check exact execution identity and
-`confirmedByEpoch`. These are required future repository conditions; the
-provider-independent transition tests do not prove durable atomicity.
+`confirmedByEpoch`. The adapter constructs these conditions; deterministic local
+tests do not prove durable AWS atomicity.
 Successful results require independent verification. Result publication must be
 idempotent for the same result digest, reject a conflicting result, and perform
 source-revision/base-plan checks atomically with visible result publication. A
@@ -503,16 +577,17 @@ integration after an uncertain response.
 DynamoDB is the approved database choice for the first cloud version. It matches
 single-owner access to complete versioned snapshots, avoids connection
 management, and supports conditional revision publication. Capacity mode and
-production feasibility remain blocked on the ₹0 cost review: the checked-in
-roughly 99 KiB revision snapshot consumes about 198 WCU for that item alone in a
-`TransactWriteItems` operation (about 99 normal WCUs by item-size rounding,
-doubled for transactional writes). This excludes the event-head and other
-transaction items and applicable index writes, so the complete transaction may
-consume more. This exceeds the published always-free allowance of 25 provisioned
-WCU/RCU. The previously proposed on-demand mode is metered and not included in
-that allowance. Do not claim free cloud use until measured write patterns and a
-valid estimate establish otherwise; this estimate does not authorize deployment
-or paid AWS usage under the ₹0 budget.
+production feasibility remain blocked on the ₹0 cost review. The 400-guest
+fixture's estimated Map/List revision item is about 44 KiB and costs about 88
+transactional WCU/WRU for the revision item alone. This excludes the event-head
+and other transaction items and applicable index writes. A 25-WCU provisioned
+allowance does not support this item as a steady peak write rate; it is not a
+per-operation free-size exemption. On-demand mode is metered and is not included
+in that provisioned allowance. See
+[DYNAMODB_COST_OPTIMIZATION.md](DYNAMODB_COST_OPTIMIZATION.md) for sizing,
+operation estimates and options. Do not claim free cloud use until actual item
+sizes, index fan-out, account terms and official Mumbai prices are reviewed; this
+estimate does not authorize deployment or paid AWS usage under the ₹0 budget.
 
 PostgreSQL is better if requirements become relational: concurrent fine-grained
 edits, collaborative ownership joins, reporting across weddings, arbitrary

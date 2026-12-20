@@ -1,9 +1,12 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Check, CircleHelp, DoorOpen, Heart, LoaderCircle, Search, Sparkles, Users, Wind, Armchair, Snowflake, Plus, Trash2, Download, Printer, Pencil, X, RefreshCw } from "lucide-react";
 import type { Delta, Guest, Household, Need, RepairResult, Rule, SolverProblem, SolverSolution, Tier } from "./api/types.js";
-import { acceptPlan, acceptRepair, ApiError, apiErrorMessage, createEvent, listEvents, listPlans, listRepairs, loadEvent, rejectRepair, repairSeating, savePlan, saveRepair, solveSeating, updateEvent, type SolverVariant, type StoredEvent, type StoredEventSummary, type StoredPlan, type StoredRepair } from "./api/client.js";
+import { ApiError, apiErrorMessage, type StoredEvent, type StoredEventSummary, type StoredPlan, type StoredRepair } from "./api/client.js";
+import type { SeatingApi, SolverVariant } from "./api/domain.js";
 import wedding from "../fixtures/wedding_400.json";
 import tiny from "../fixtures/tiny_feasible.json";
+import { localApi, type LocalAppApi } from "./api/local-api.js";
+import { CloudWorkspace } from "./CloudWorkspace.js";
 
 type Page = "overview" | "guests" | "rules" | "hall" | "plan" | "repairs";
 type FixtureChoice = "wedding" | "tiny";
@@ -38,12 +41,25 @@ const NAV: Array<{ id: Page; label: string }> = [
   { id: "repairs", label: "Repair history" },
 ];
 
-export default function App() {
+function hasLocalWorkflow(api: SeatingApi): api is LocalAppApi {
+  if (!("legacy" in api) || typeof api.legacy !== "object" || api.legacy === null) return false;
+  const operations = api.legacy as Record<string, unknown>;
+  return ["listEvents", "loadEvent", "updateEvent", "solveSeating", "repairSeating", "savePlan", "saveRepair"]
+    .every((operation) => typeof operations[operation] === "function");
+}
+
+export default function App({ api = localApi }: { api?: SeatingApi } = {}) {
+  if (api.capabilities.asynchronousJobs) return <CloudWorkspace api={api} />;
+  if (hasLocalWorkflow(api)) return <LocalWorkspace api={api} />;
+  return <main role="alert"><h1>API adapter configuration error</h1><p>The selected adapter cannot serve the local workspace.</p></main>;
+}
+
+function LocalWorkspace({ api }: { api: LocalAppApi }) {
   const [page, setPage] = useState<Page>("overview");
   const [fixture, setFixture] = useState<FixtureChoice>("wedding");
   const [workingProblem, setWorkingProblem] = useState<SolverProblem>(() => structuredClone(FIXTURES.wedding.problem));
   const [variant, setVariant] = useState<SolverVariant>("balanced");
-  const [solution, setSolution] = useState<Awaited<ReturnType<typeof solveSeating>> | null>(null);
+  const [solution, setSolution] = useState<Awaited<ReturnType<LocalAppApi["legacy"]["solveSeating"]>> | null>(null);
   const [selectedHousehold, setSelectedHousehold] = useState<string>("");
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
@@ -94,15 +110,15 @@ export default function App() {
     let cancelled = false;
     async function restoreWorkspace() {
       try {
-        const savedEvents = await listEvents();
+        const savedEvents = await api.legacy.listEvents();
         let event: StoredEvent;
         if (savedEvents.length) {
-          event = await loadEvent(savedEvents[0].id);
+          event = await api.legacy.loadEvent(savedEvents[0].id);
         } else {
-          event = await createEvent("Priya & Arjun · Winter reception", "2027-02-14", structuredClone(FIXTURES.wedding.problem));
+          event = await api.legacy.createEvent("Priya & Arjun · Winter reception", "2027-02-14", structuredClone(FIXTURES.wedding.problem));
         }
         const [savedPlans, savedRepairs, currentEvents] = await Promise.all([
-          listPlans(event.id), listRepairs(event.id), listEvents(),
+          api.legacy.listPlans(event.id), api.legacy.listRepairs(event.id), api.legacy.listEvents(),
         ]);
         if (cancelled) return;
         setEvents(currentEvents);
@@ -130,7 +146,7 @@ export default function App() {
     }
     void restoreWorkspace();
     return () => { cancelled = true; };
-  }, []);
+  }, [api]);
 
   useEffect(() => {
     if (!eventLoaded || !activeEvent || localRevision <= savedRevision || eventLoading) return;
@@ -140,7 +156,7 @@ export default function App() {
       const savingRevision = localRevision;
       const snapshot = structuredClone(workingProblem);
       setSaveState("saving");
-      void updateEvent(targetEvent, snapshot).then((saved) => {
+      void api.legacy.updateEvent(targetEvent, snapshot).then((saved) => {
         if (activeEventRef.current?.id !== targetEvent.id) return;
         setActiveEvent((current) => current?.id === targetEvent.id
           ? { ...current, revision: saved.revision, updatedAt: saved.updatedAt }
@@ -155,7 +171,7 @@ export default function App() {
       });
     }, 450);
     return () => window.clearTimeout(timeout);
-  }, [eventLoaded, activeEvent, localRevision, savedRevision, saveRetry, eventLoading, workingProblem]);
+  }, [eventLoaded, activeEvent, localRevision, savedRevision, saveRetry, eventLoading, workingProblem, api]);
 
   useEffect(() => {
     if (!eventLoaded || localRevision <= savedRevision) return;
@@ -187,7 +203,7 @@ export default function App() {
     setEventError("");
     try {
       const [event, savedPlans, savedRepairs] = await Promise.all([
-        loadEvent(eventId), listPlans(eventId), listRepairs(eventId),
+        api.legacy.loadEvent(eventId), api.legacy.listPlans(eventId), api.legacy.listRepairs(eventId),
       ]);
       if (requestToken !== eventLoadToken.current) return;
       setActiveEvent(event); setWorkingProblem(event.problem); setSolution(null); setRepairResult(null); setActivePlanId("");
@@ -212,9 +228,9 @@ export default function App() {
     if (saveState !== "saved" || eventLoading || acceptanceNeedsReconciliation || busy || repairBusy) return;
     setEventLoading(true); setEventError("");
     try {
-      const event = await createEvent(newEventName.trim(), newEventDate || null, structuredClone(FIXTURES[fixture].problem));
+      const event = await api.legacy.createEvent(newEventName.trim(), newEventDate || null, structuredClone(FIXTURES[fixture].problem));
       const [currentEvents, savedPlans, savedRepairs] = await Promise.all([
-        listEvents(), listPlans(event.id), listRepairs(event.id),
+        api.legacy.listEvents(), api.legacy.listPlans(event.id), api.legacy.listRepairs(event.id),
       ]);
       setEvents(currentEvents); setActiveEvent(event); setWorkingProblem(event.problem); setSolution(null);
       setRepairResult(null); setPlans(savedPlans); setRepairHistory(savedRepairs); setActivePlanId("");
@@ -231,7 +247,7 @@ export default function App() {
     setEventLoading(true);
     try {
       const [event, savedPlans, savedRepairs] = await Promise.all([
-        loadEvent(activeEvent.id), listPlans(activeEvent.id), listRepairs(activeEvent.id),
+        api.legacy.loadEvent(activeEvent.id), api.legacy.listPlans(activeEvent.id), api.legacy.listRepairs(activeEvent.id),
       ]);
       if (requestToken !== eventLoadToken.current) return;
       setActiveEvent(event); setWorkingProblem(event.problem); setPlans(savedPlans); setRepairHistory(savedRepairs);
@@ -266,7 +282,7 @@ export default function App() {
     setEventError("");
     try {
       const [event, savedPlans, savedRepairs, currentEvents] = await Promise.all([
-        loadEvent(eventId), listPlans(eventId), listRepairs(eventId), listEvents(),
+        api.legacy.loadEvent(eventId), api.legacy.listPlans(eventId), api.legacy.listRepairs(eventId), api.legacy.listEvents(),
       ]);
       if (requestToken !== eventLoadToken.current) return;
       setEvents(currentEvents);
@@ -296,7 +312,7 @@ export default function App() {
   async function acceptCurrentPlan() {
     if (eventLoading || acceptanceNeedsReconciliation || !activeEvent || !activePlanId || !solution || !["optimal", "feasible"].includes(solution.status)) return;
     try {
-      const accepted = await acceptPlan(activeEvent.id, activePlanId, activeEvent.revision);
+      const accepted = await api.legacy.acceptPlan(activeEvent.id, activePlanId, activeEvent.revision);
       setPlans((current) => current.map((plan) => ({ ...plan, accepted: plan.id === accepted.id })));
       setSaveError("");
     } catch (cause) {
@@ -319,7 +335,7 @@ export default function App() {
     setRepairBusy(true);
     setRepairError("");
     try {
-      const accepted = await acceptRepair(activeEvent.id, repair.repairId, activeEvent.revision);
+      const accepted = await api.legacy.acceptRepair(activeEvent.id, repair.repairId, activeEvent.revision);
       setActiveEvent(accepted.event);
       setWorkingProblem(accepted.event.problem);
       setSolution(accepted.plan.solution);
@@ -351,7 +367,7 @@ export default function App() {
     setRepairBusy(true);
     setRepairError("");
     try {
-      const rejected = await rejectRepair(activeEvent.id, repair.repairId);
+      const rejected = await api.legacy.rejectRepair(activeEvent.id, repair.repairId);
       setRepairHistory((current) => current.map((item) => item.repairId === rejected.repairId ? rejected : item));
       if (activeRepairId === rejected.repairId) {
         const nextPending = repairHistory.find((item) => item.repairId !== rejected.repairId && item.decision === "PENDING");
@@ -376,7 +392,7 @@ export default function App() {
     setSolution(null);
     setRepairResult(null);
     try {
-      const result = await solveSeating(inputProblem, variant);
+      const result = await api.legacy.solveSeating(inputProblem, variant);
       if (activeEventRef.current?.id !== inputEventId || localRevisionRef.current !== inputRevision) {
         setError("The event or its edits changed while solving. Review the current data and run the solver again.");
         return;
@@ -385,8 +401,8 @@ export default function App() {
       setRepairResult(null);
       if (activeEvent) {
         try {
-          const savedPlan = await savePlan(activeEvent.id, inputProblem, result);
-          setActivePlanId(savedPlan.id); setPlans(await listPlans(activeEvent.id));
+          const savedPlan = await api.legacy.savePlan(activeEvent.id, inputProblem, result);
+          setActivePlanId(savedPlan.id); setPlans(await api.legacy.listPlans(activeEvent.id));
         } catch (cause) { setSaveError(apiErrorMessage(cause, "Plan could not be saved; the result remains available in memory.")); }
       }
     } catch (cause) {
@@ -468,9 +484,9 @@ export default function App() {
                 const previousPlanId = basePlan.id;
                 setRepairBusy(true); setRepairError("");
                 try {
-                  const result = await repairSeating(problem, solution, delta);
+                  const result = await api.legacy.repairSeating(problem, solution, delta);
                   if (repairEvent) {
-                    const savedRepair = await saveRepair(
+                    const savedRepair = await api.legacy.saveRepair(
                       repairEvent.id, delta, result, previousPlanId, repairEvent.revision,
                     );
                     setRepairHistory((current) => [savedRepair, ...current.filter((item) => item.repairId !== savedRepair.repairId)]);
@@ -741,11 +757,11 @@ function exportPlan(problem: SolverProblem, solution: SolverSolution): void {
   link.href = url; link.download = "shaadi-seating-plan.csv"; link.click(); URL.revokeObjectURL(url);
 }
 
-function HallOverview({ tables, households, solution }: { tables: SolverProblem["tables"]; households: SolverProblem["households"]; solution: Awaited<ReturnType<typeof solveSeating>> | null }) {
+function HallOverview({ tables, households, solution }: { tables: SolverProblem["tables"]; households: SolverProblem["households"]; solution: Awaited<ReturnType<LocalAppApi["legacy"]["solveSeating"]>> | null }) {
   return <section className="panel hall-panel"><div className="section-head"><div><span className="eyebrow">ROOM LAYOUT</span><h3>{tables.length} tables in the reception hall</h3></div><span className="subtle">Warmth values are computed from the fixture geometry.</span></div><HallMap tables={tables} households={households} solution={solution} selected="" onSelect={() => undefined} /><div className="map-legend"><span><i className="legend-dot warm" />Warmer</span><span><i className="legend-dot mild" />Comfortable</span><span><i className="legend-dot cool" />Cooler</span><span><i className="legend-ring" />Accessible</span></div></section>;
 }
 
-function HallMap({ tables, households, solution, selected, onSelect }: { tables: SolverProblem["tables"]; households: SolverProblem["households"]; solution: Awaited<ReturnType<typeof solveSeating>> | null; selected: string; onSelect: (householdId: string) => void }) {
+function HallMap({ tables, households, solution, selected, onSelect }: { tables: SolverProblem["tables"]; households: SolverProblem["households"]; solution: Awaited<ReturnType<LocalAppApi["legacy"]["solveSeating"]>> | null; selected: string; onSelect: (householdId: string) => void }) {
   const loads = new Map<string, number>();
   const assigned = solution && ["optimal", "feasible"].includes(solution.status) ? solution.assignments : {};
   for (const household of households) { const tableId = assigned[household.id]; if (tableId) loads.set(tableId, (loads.get(tableId) ?? 0) + household.seatCost); }
@@ -756,5 +772,5 @@ function HallMap({ tables, households, solution, selected, onSelect }: { tables:
 
 function HallMini({ tables }: { tables: SolverProblem["tables"] }) { return <div className="hall-mini" aria-hidden="true">{tables.slice(0, 30).map((table) => { const warmth = table.warmth ?? 50; return <span key={table.id} className={warmth >= 72 ? "warm" : warmth >= 45 ? "mild" : "cool"} />; })}</div>; }
 
-function Metrics({ metrics }: { metrics: NonNullable<Awaited<ReturnType<typeof solveSeating>>["metrics"]> }) { return <div className="metrics-grid"><Metric label="Average warmth" value={`${Math.round(metrics.avgWarmth)}°`} /><Metric label="Coolest regular table" value={`${metrics.minWarmthNormal}°`} /><Metric label="Critical guests" value={`${metrics.minWarmthCritical}°`} /><Metric label="Open seats" value={metrics.freeSeats} /><Metric label="Tables with room" value={metrics.tablesWithSlack} /><Metric label="Solve time" value={`${(metrics.solveMs / 1000).toFixed(1)}s`} /></div>; }
+function Metrics({ metrics }: { metrics: NonNullable<Awaited<ReturnType<LocalAppApi["legacy"]["solveSeating"]>>["metrics"]> }) { return <div className="metrics-grid"><Metric label="Average warmth" value={`${Math.round(metrics.avgWarmth)}°`} /><Metric label="Coolest regular table" value={`${metrics.minWarmthNormal}°`} /><Metric label="Critical guests" value={`${metrics.minWarmthCritical}°`} /><Metric label="Open seats" value={metrics.freeSeats} /><Metric label="Tables with room" value={metrics.tablesWithSlack} /><Metric label="Solve time" value={`${(metrics.solveMs / 1000).toFixed(1)}s`} /></div>; }
 function Metric({ label, value }: { label: string; value: string | number }) { return <div className="metric-card"><span>{label}</span><b>{value}</b></div>; }

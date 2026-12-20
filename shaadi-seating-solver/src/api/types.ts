@@ -1,6 +1,4 @@
-/**
- * All frontend types from docs/DATA_MODEL.md. No fields invented here.
- */
+/** Seating problem, solver result, and UI types based on docs/DATA_MODEL.md. */
 
 export interface Point { x: number; y: number }
 
@@ -184,15 +182,4 @@ export interface RunStep {
   label: string;
 }
 
-export interface PlanSubscription {
-  unsubscribe: () => void;
-}
-
-export interface ApiInterface {
-  requestPlan(eventId: string): Promise<{ planId: string }>;
-  observePlan(planId: string, onUpdate: (plan: Plan) => void, onError: (err: Error) => void): PlanSubscription;
-  requestLateRsvp(planId: string, delta: Delta): Promise<{ planId: string }>;
-  verifyPlan(planId: string, assignments: Record<string, string>): Promise<Plan>;
-  approvePlan(planId: string): Promise<Plan>;
-  loadDemoWedding(): Promise<Event>;
-}
+export type { SeatingApi } from "./domain.js";

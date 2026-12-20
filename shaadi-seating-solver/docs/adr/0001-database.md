@@ -1,6 +1,6 @@
 # ADR 0001: Cloud persistence database
 
-- **Status:** Accepted target design; deployment blocked pending ₹0 cost and account/Region verification.
+- **Status:** Accepted target design; deployment blocked pending Free Plan account/Region and credit-eligibility verification. The user authorizes eligible credit usage only; out-of-pocket spend is ₹0.
 - **Date:** 2026-12-18
 
 ## Context
@@ -48,7 +48,7 @@ be needed. The complete-snapshot item model better matches current client writes
 
 ## Remaining decisions
 
-1. Confirm measured workload can meet ₹0; a ~99 KiB revision snapshot written with `TransactWriteItems` consumes about 198 WCU for that item alone (roughly 99 normal WCUs by item-size rounding, doubled for transactional writes). This excludes the event-head and other transaction items and applicable index writes, so the full transaction may consume more. It exceeds DynamoDB's 25 provisioned WCU always-free allowance and does not authorize AWS usage under the ₹0 budget.
+1. Confirm measured workload fits Free Plan eligibility and available credits without out-of-pocket charges. The checked-in fixture is 98,750 bytes as pretty JSON and 58,825 bytes as canonical compact JSON; a representative native Map/List revision item is estimated at 45,004 bytes (44 KiB). Its transactional write is about 88 WCU for that item alone, excluding event-head, other transaction items and applicable index writes. This estimate does not establish account access, available credits or zero out-of-pocket exposure.
 2. Select capacity mode only after a usage-based pricing review.
 3. Define backup, retention and deletion periods. Shared planners are deferred from v1.
 

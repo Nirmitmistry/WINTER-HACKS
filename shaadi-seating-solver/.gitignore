@@ -13,11 +13,35 @@ __pycache__/
 .env
 .env.*
 
+# Local credentials and private key material
+.aws/
+credentials
+credentials.*
+secrets.json
+*.pem
+*.key
+*.p12
+*.pfx
+
 # Build artifacts
 dist/
 .local/
 build/
 *.egg-info/
+
+# SQLite files outside the default .local directory
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Local test coverage output
+.coverage
+.coverage.*
+htmlcov/
+.tox/
 
 # macOS
 .DS_Store

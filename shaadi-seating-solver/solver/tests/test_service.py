@@ -13,10 +13,10 @@ from threading import Barrier, Lock
 
 import pytest
 
+from identity import TrustedIdentityBoundary, VerifiedClaims
 from seating.cpsat import solve
 from seating.io import load_problem, problem_to_dict, solution_to_dict
 from service import (
-    CallerIdentity,
     CloudApplicationService,
     EventNotFoundError,
     EventRecord,
@@ -46,8 +46,18 @@ from workflow import (
 )
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
-OWNER_A = CallerIdentity("owner-a")
-OWNER_B = CallerIdentity("owner-b")
+class _FakeVerifier:
+    def __init__(self, subject: str):
+        self._subject = subject
+
+    def verify_credential(self, credential: str) -> VerifiedClaims | None:
+        if credential == f"valid:{self._subject}":
+            return VerifiedClaims(self._subject, "test-issuer")
+        return None
+
+
+OWNER_A = TrustedIdentityBoundary(_FakeVerifier("owner-a")).authenticate("valid:owner-a")
+OWNER_B = TrustedIdentityBoundary(_FakeVerifier("owner-b")).authenticate("valid:owner-b")
 
 
 class MemoryRepositories:
@@ -372,13 +382,29 @@ def test_missing_or_invalid_identity_is_rejected_before_repository_access() -> N
     with pytest.raises(UnauthenticatedError):
         service.get_event(None, "event-1")
     with pytest.raises(UnauthenticatedError):
-        service.get_event(CallerIdentity("  \n"), "event-1")
+        service.get_event("owner-a", "event-1")  # type: ignore[arg-type]
+    with pytest.raises(UnauthenticatedError):
+        service.get_event(object(), "event-1")  # type: ignore[arg-type]
     assert repositories.get_event_calls == 0
 
 
 def test_owner_can_read_own_event() -> None:
     service, _, _ = setup()
     assert service.get_event(OWNER_A, "event-1").owner_sub == OWNER_A.subject
+
+
+def test_verified_identity_from_boundary_is_used_for_service_authorization() -> None:
+    service, _, _ = setup()
+
+    class Verifier:
+        def verify_credential(self, credential: str) -> VerifiedClaims | None:
+            if credential == "valid-for-owner-a":
+                return VerifiedClaims("owner-a", "test-issuer")
+            return None
+
+    caller = TrustedIdentityBoundary(Verifier()).authenticate("valid-for-owner-a")
+
+    assert service.get_event(caller, "event-1").owner_sub == OWNER_A.subject
 
 
 def test_other_owner_and_missing_event_have_identical_not_found_result() -> None:
@@ -451,12 +477,46 @@ def test_cross_owner_plan_and_repair_access_are_not_disclosed() -> None:
         lambda: service.get_repair(OWNER_B, "event-1", "repair-1"),
         lambda: service.list_repairs(OWNER_B, "event-1"),
         lambda: service.accept_plan(OWNER_B, "event-1", "plan-1", 1),
+        lambda: service.accept_repair(OWNER_B, "event-1", "repair-1", 1),
         lambda: service.reject_repair(OWNER_B, "event-1", "repair-1"),
     ):
         with pytest.raises(EventNotFoundError):
             operation()
     assert repositories.plans[("event-1", "plan-1")].accepted
     assert repositories.repairs[("event-1", "repair-1")].decision == "PENDING"
+
+
+def test_forged_owner_in_event_body_cannot_override_verified_principal() -> None:
+    service, repositories, raw_problem = setup()
+    forged_request_problem = dict(raw_problem)
+    forged_request_problem["ownerSub"] = OWNER_B.subject
+
+    created = service.create_event(
+        OWNER_A, "event-created-by-owner-a", "Private wedding", None, forged_request_problem
+    )
+
+    assert created.owner_sub == OWNER_A.subject
+    assert repositories.events[created.event_id].owner_sub == OWNER_A.subject
+
+
+def test_resource_ids_are_scoped_to_the_owned_event() -> None:
+    service, repositories, raw_problem = setup()
+    repositories.events["event-2"] = EventRecord(
+        "event-2", OWNER_B.subject, "Other wedding", None, 1, raw_problem
+    )
+    other_plan = add_accepted_plan(repositories, "event-2", raw_problem, "plan-other")
+    repositories.repairs[("event-2", "repair-other")] = RepairRecord(
+        "repair-other", "event-2", other_plan.plan_id, "candidate-other", 1, "PENDING"
+    )
+
+    operations = (
+        lambda: service.get_plan(OWNER_A, "event-1", other_plan.plan_id),
+        lambda: service.get_repair(OWNER_A, "event-1", "repair-other"),
+        lambda: service.get_job(OWNER_A, "event-1", "job-other"),
+    )
+    for operation in operations:
+        with pytest.raises(EventNotFoundError):
+            operation()
 
 
 def test_current_verified_plan_can_be_accepted() -> None:

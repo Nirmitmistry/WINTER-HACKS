@@ -1,19 +1,23 @@
 import type { Delta, RepairResult, SolverProblem, SolverSolution } from "./types.js";
+import { ApplicationApiError, type ApiErrorKind, type SolverVariant as SharedSolverVariant } from "./domain.js";
 
-export type SolverVariant = "balanced" | "warmth_first" | "affinity_first";
-export type ApiErrorKind = "validation" | "conflict" | "network" | "timeout" | "server" | "committed" | "invalid_response" | "aborted";
+export type SolverVariant = SharedSolverVariant;
 
-export class ApiError extends Error {
+export class ApiError extends ApplicationApiError {
   constructor(
-    readonly kind: ApiErrorKind,
+    kind: ApiErrorKind,
     message: string,
-    readonly status?: number,
-    readonly code?: string,
+    status?: number,
+    code?: string,
+    retryAfterSeconds?: number,
+    diagnosticCategory?: string,
   ) {
-    super(message);
+    super(kind, message, status, code, retryAfterSeconds, diagnosticCategory);
     this.name = "ApiError";
   }
 }
+
+export type { ApiErrorKind };
 
 export interface StoredEvent {
   id: string;
@@ -179,7 +183,7 @@ function decodeList<T>(value: unknown, key: string, decoder: Decoder<T>): T[] {
   return (payload[key] as unknown[]).map(decoder);
 }
 
-function errorFromResponse(value: unknown, status: number): ApiError {
+function errorFromResponse(value: unknown, status: number, headers?: Headers): ApiError {
   let code = "http_error";
   let message = `The service returned HTTP ${status}.`;
   if (typeof value === "object" && value !== null && "error" in value) {
@@ -193,16 +197,37 @@ function errorFromResponse(value: unknown, status: number): ApiError {
       } else if (string(error.message)) message = error.message;
     }
   }
-  if (status === 409 || code === "revision_conflict") {
-    return new ApiError("conflict", "This event changed in another save. Reload the latest version before continuing.", status, code);
+  if (status === 409 || code === "revision_conflict" || code === "invalid_operation" || code === "idempotency_key_reused") {
+    const conflictMessage = code === "revision_conflict"
+      ? "This event changed since you loaded it. Refresh the event before continuing."
+      : code === "idempotency_key_reused"
+        ? "This idempotency key was already used for a different request. Start a new operation with a new key."
+        : code === "invalid_operation"
+          ? "This operation is not valid in the current state. Refresh the event or repair history before continuing."
+          : "The request conflicts with the current state. Refresh and try again.";
+    return new ApiError("conflict", conflictMessage, status, code);
   }
   if (code === "acceptance_committed_response_unavailable") {
-    return new ApiError("committed", message, status, code);
+    return new ApiError("committed", "The operation may have completed, but its confirmation could not be retrieved.", status, code);
+  }
+  if (status === 401) return new ApiError("authentication", "Sign in is required to continue.", status, code);
+  if (status === 403) return new ApiError("authorization", "You do not have permission to perform this action.", status, code);
+  if (status === 404) return new ApiError("not_found", "The requested event or record could not be found.", status, code);
+  if (status === 429) {
+    const rawRetryAfter = headers?.get("Retry-After") ?? null;
+    const parsedSeconds = rawRetryAfter === null ? undefined : Number(rawRetryAfter);
+    const retryDate = rawRetryAfter === null ? Number.NaN : Date.parse(rawRetryAfter);
+    const retryAfterSeconds = parsedSeconds !== undefined && Number.isFinite(parsedSeconds) && parsedSeconds >= 0
+      ? Math.ceil(parsedSeconds)
+      : Number.isFinite(retryDate) ? Math.max(0, Math.ceil((retryDate - Date.now()) / 1000)) : undefined;
+    return new ApiError("rate_limited", "The service is receiving too many requests. Try again after the indicated delay.", status, code, retryAfterSeconds);
   }
   if (status === 400 || code === "validation_error" || code === "invalid_request") {
     return new ApiError("validation", message, status, code);
   }
-  return new ApiError("server", message, status, code);
+  if (status >= 500) return new ApiError("server", "The service could not complete the request.", status,
+    "server_error", undefined, "http_server_error");
+  return new ApiError("unknown", "The service returned an unclassified error.", status, "http_error", undefined, "unclassified_http_error");
 }
 
 async function requestJSON<T>(url: string, decoder: Decoder<T>, init?: RequestInit, timeoutMs = 15_000): Promise<T> {
@@ -235,10 +260,10 @@ async function requestJSON<T>(url: string, decoder: Decoder<T>, init?: RequestIn
     try {
       payload = JSON.parse(text) as unknown;
     } catch {
-      if (!response.ok) throw new ApiError("server", `The service returned HTTP ${response.status} with an unreadable response.`, response.status);
+      if (!response.ok) throw errorFromResponse(null, response.status, response.headers);
       throw new ApiError("invalid_response", "The service returned data that was not valid JSON.", response.status);
     }
-    if (!response.ok) throw errorFromResponse(payload, response.status);
+    if (!response.ok) throw errorFromResponse(payload, response.status, response.headers);
     return decoder(payload);
   })();
   try {
@@ -354,11 +379,23 @@ export async function repairSeating(
 }
 
 export function apiErrorMessage(cause: unknown, fallback: string): string {
-  if (!(cause instanceof ApiError)) return cause instanceof Error ? cause.message : fallback;
-  if (cause.kind === "network") return "The local service is unreachable. Check that the Python adapter is running.";
-  if (cause.kind === "timeout") return "The request timed out. The result was not confirmed; retry to check again.";
+  if (!(cause instanceof ApplicationApiError)) return fallback;
+  if (cause.kind === "network") return cause.diagnosticCategory === "cloud_network_error"
+    ? "The cloud service is unreachable. Check the configured API endpoint and try again."
+    : "The local service is unreachable. Check that the Python adapter is running.";
+  if (cause.kind === "timeout") return cause.diagnosticCategory === "cloud_timeout"
+    ? "The cloud request timed out. Refresh its status before submitting it again."
+    : "The request timed out. The result was not confirmed; retry to check again.";
   if (cause.kind === "validation") return `The request needs correction: ${cause.message}`;
   if (cause.kind === "conflict") return cause.message;
+  if (cause.kind === "authentication") return "Your session has expired. Sign in again to continue.";
+  if (cause.kind === "authorization") return "You do not have permission to perform this action.";
+  if (cause.kind === "not_found") return "The requested event or record could not be found.";
+  if (cause.kind === "rate_limited") return cause.retryAfterSeconds === undefined
+    ? "The service is busy. Wait briefly and try again."
+    : `The service is busy. Try again in ${cause.retryAfterSeconds} seconds.`;
+  if (cause.kind === "unsupported") return cause.message;
+  if (cause.kind === "unknown") return fallback;
   if (cause.kind === "committed") return "Acceptance committed, but confirmation could not be loaded. Reload the event and repair history before retrying.";
   if (cause.kind === "invalid_response") return "The service returned an invalid response. Your current edits are still in memory.";
   if (cause.kind === "aborted") return "The request was cancelled.";

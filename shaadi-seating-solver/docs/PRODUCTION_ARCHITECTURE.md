@@ -1,6 +1,6 @@
 # Production architecture proposal
 
-**Status: approved target design; implementation and deployment are not authorized by this document. No cloud resources have been created. The initial AWS spending authorization is ₹0; no paid AWS usage is approved.**
+**Status: approved target design; this document does not authorize cloud resource creation or deployment. Provider-independent implementation may proceed as a separately scoped coding milestone. No cloud resources have been created. The user authorizes use of the full available AWS credits for eligible Free Plan project usage only; out-of-pocket spend is ₹0. No Paid Plan upgrade or paid-only feature is authorized.**
 
 This design moves the current local React/Python/SQLite application to AWS while
 keeping the seating solver independent of AWS code. The solver's JSON operation
@@ -9,8 +9,8 @@ durable jobs around that contract.
 
 ## Recommendation
 
-The approved target is Amplify Hosting for the React frontend, subject to free-plan
-eligibility and cost review; Amazon Cognito for authentication; API Gateway HTTP
+The approved target is static React hosting through S3 and CloudFront, subject
+to exact Free Plan eligibility and cost review; Amazon Cognito for authentication; API Gateway HTTP
 API with a JWT authorizer; and a small TypeScript API Lambda for application
 requests. Enforce one authenticated owner per event, deriving the owner from the
 verified JWT `sub` claim and checking ownership server-side on every operation.
@@ -24,17 +24,20 @@ shared ownership and real-time subscriptions are out of scope for version one.
 
 This fits the current access pattern: an owner loads and edits a complete event
 problem, then asks for a solve or repair against an immutable revision. The checked
-in 400-guest fixture is about 99 KB of JSON, below DynamoDB's 400 KB item limit.
-Measure normalized snapshots and use a private S3 object pointer at a 350 KiB
-application limit. This design is **not yet shown to meet the ₹0 budget**:
-DynamoDB's published always-free write allowance is 25 provisioned WCUs, while a
-roughly 99 KiB revision snapshot consumes about 198 WCUs for the revision item
-alone when written transactionally (about 99 normal WCUs by item-size rounding,
-doubled for a transactional write). This excludes the event-head and any other
-transaction items, plus applicable index writes, so the total transaction may
-consume more. The previously proposed on-demand mode is separately metered. A
-workload cost estimate and approval are mandatory before cloud use. This estimate
-does not authorize deployment or paid AWS usage under the ₹0 budget. See
+in 400-guest fixture is 98,750 bytes as pretty-printed JSON, while its canonical
+compact JSON is 58,825 bytes. A representative native Map/List revision item is
+estimated at 45,004 bytes (about 44 KiB), below DynamoDB's 400 KB item limit.
+Measure the exact item before deployment and use a private S3 object pointer at a
+350 KiB application limit. This design is **not yet shown to fit the Free Plan
+service/credit constraints**:
+DynamoDB's published always-free write allowance is 25 provisioned WCUs, while
+the estimated revision item consumes about 88 transactional WCUs for that item
+alone. This excludes the event-head and any other transaction items, plus
+applicable index writes, so the total transaction may consume more. The
+previously proposed on-demand mode is separately metered. A workload cost
+estimate and account-plan verification are mandatory before cloud use. This estimate does not
+authorize resource creation or out-of-pocket spend. Only eligible Free Plan
+project usage may consume the authorized credits. See
 [ADR 0001](adr/0001-database.md).
 
 ## What exists and what is proposed
@@ -44,13 +47,33 @@ does not authorize deployment or paid AWS usage under the ₹0 budget. See
 | Solver | Python CP-SAT, validation, repair, explanation | Reuse through Python worker tasks |
 | Verification | Independent Python verifier | Separate verifier task; only verified assignments can become plans |
 | Application/workflow contracts | Cloud-independent `solver/service.py` and `solver/workflow.py`: injected caller identity, owner/revision/idempotency policy, lifecycle records and deterministic pure transitions; locally tested | Same contracts behind authenticated cloud transport and durable conditional repositories |
-| Repository adapters | Local SQLite store remains functional behind the local HTTP adapter; it does not implement cloud service protocols or owner/job/outbox records | DynamoDB event, revision, plan, repair, job, immutable input, idempotency and outbox repositories with atomic conditions |
+| Repository adapters | Local SQLite store remains functional behind the local HTTP adapter | Phase 18.6 adds provider-injected DynamoDB/S3 repository code with conditional transactions and fake-client tests; no real AWS integration is tested or deployed |
 | API | Local Python HTTP adapter; synchronous solver contract; new service is not wired to this local adapter | Authenticated HTTP API that creates jobs and returns job IDs |
-| Frontend | React/Vite, local adapter and SQLite | Static frontend on Amplify Hosting; authenticated cloud API client |
+| Frontend | React/Vite, local adapter and SQLite | React/Vite has explicit local/cloud API adapters, Amplify Auth client, sign-in state and injected access-token provider; cloud server transport, Cognito resources, API authorization and approved hosting remain unimplemented |
 | Persistence | Local SQLite, optimistic revision checks | DynamoDB immutable revisions, plans, jobs and audit records |
-| Authentication/ownership | Not implemented | Cognito JWT plus backend event ownership checks |
+| Authentication/ownership | Frontend Amplify Auth integration is implemented but has no configured pool; server authentication/ownership is not implemented | Cognito JWT validation plus backend event ownership checks |
 | Cloud orchestration | Not implemented | Step Functions Standard |
 | Deployment evidence | No successful target AWS runtime test is documented | Required before claiming production readiness |
+
+## Local and cloud application modes
+
+Local mode remains the default for current development. It uses the existing
+React/Vite local adapter, Python development HTTP bridge and SQLite store; the
+Vite development server proxies `/api` and `/events` to the local bridge. It
+requires no AWS credentials, Cognito configuration or AWS resources. The
+frontend now selects its adapter explicitly with `VITE_API_MODE=local` (the
+default) or `VITE_API_MODE=cloud`; cloud mode requires `VITE_CLOUD_API_URL`,
+`VITE_COGNITO_USER_POOL_ID`, `VITE_COGNITO_USER_POOL_CLIENT_ID`, and
+`VITE_AWS_REGION`. The cloud entry point dynamically loads and configures
+Amplify Auth only after cloud mode and Cognito settings validate, then injects
+the session-backed token provider into the cloud adapter. Local mode does not
+initialize Cognito and requires no AWS settings. The cloud adapter and sign-in
+workspace are implemented, but the Cognito pool, cloud server routes, backend
+JWT verification, persistence and deployment remain unimplemented. Cloud
+request failures never fall back to the local bridge. The Vite values are public
+configuration identifiers only; access tokens and credentials never belong in
+frontend environment variables. See the canonical
+[cloud API contract](CLOUD_API_CONTRACT.md) for routes and payloads.
 
 The current API handler and `application.handle_request` remain useful inside a
 Python worker, but neither implements authentication, durable jobs, cloud
@@ -64,19 +87,19 @@ revision-conditional updates. Plan and repair repositories receive event-scoped
 operations only after the service authorizes the parent event. `JobRepository`
 must atomically resolve an idempotency key, create a new job, immutable input and
 generation-1 outbox record, and check current event revision and repair base-plan
-state. These are interface guarantees, not claims about an existing durable
-adapter. The service is not yet integrated into
-the local SQLite HTTP routes, and there is no DynamoDB adapter, JWT verifier, HTTP
-error mapper, or cloud job dispatcher.
+state. The service is not yet integrated into the normal local SQLite HTTP
+routes. Phase 18.6 adds a DynamoDB adapter implementation with conditional write
+construction and deterministic fakes, but no AWS adapter behavior is verified.
+There is no JWT verifier, configured cloud runtime, or cloud job dispatcher.
 
 The service repository protocols specify the atomic write sets required for event
 revision publication, exact-source-revision plan acceptance, repair acceptance,
 and repair rejection. Event edits publish the next immutable revision and
 invalidate the current accepted-plan pointer in one operation. Repair acceptance
 publishes the next revision, accepted-plan pointer, and proposal decision
-together. A future DynamoDB adapter must use owner/revision/state conditions in
-`TransactWriteItems`; the synchronized in-memory test adapter is only a contract
-test double and does not prove DynamoDB transaction or concurrency behavior.
+together. The DynamoDB adapter now constructs owner/revision/state conditions in
+`TransactWriteItems`; local fakes and SQLite tests do not prove DynamoDB
+transaction or concurrency behavior.
 
 The provider-independent durable record models and deterministic transition
 functions in `solver/workflow.py` are implemented and locally tested. They cover
@@ -109,16 +132,16 @@ changes. Every lease-owned write must condition on both current token and epoch.
 Deadline recovery conditions on the observed epochs and active token/expiry
 pairs while fencing the worker and updating the outbox. These requirements are
 proposed repository behavior; the pure transition model accepts a supplied grant
-and its deterministic test issuer does not implement cryptographic issuance or
-durable storage. Durable epoch increments and AWS transaction behavior are not
-implemented or verified.
-`classify_solver_status` never maps `UNKNOWN` or timeout to infeasible. No durable
-repository or AWS dispatcher implements these transitions yet. The future design
-requires atomic job/idempotency/immutable-input/outbox creation, conditional
+and its deterministic test issuer does not implement cryptographic issuance.
+Phase 18.6 adapter code issues tokens with Python's secure random source and
+constructs durable epoch conditions; AWS transaction behavior is not verified.
+`classify_solver_status` never maps `UNKNOWN` or timeout to infeasible. No AWS
+dispatcher implements these transitions. The cloud design requires atomic
+job/idempotency/immutable-input/outbox creation, conditional
 outbox/job claims,
 deterministic workflow execution names derived from job ID and generation, and a
 bounded reconciler for due outbox records and expired leases. Cloud persistence,
-dispatcher and recovery guarantees are not implemented or AWS-tested.
+dispatcher and recovery guarantees are not AWS-tested or deployed.
 
 Cloud API v1 uses `PUT /v1/events/{eventId}` with `If-Match` to publish a complete
 event problem and metadata as one immutable revision. Individual guest,
@@ -133,7 +156,7 @@ See [the v1 API contract](CLOUD_API_CONTRACT.md).
 
 | Component | Responsibility |
 |---|---|
-| Amplify Hosting | Serve the built React SPA over the managed CDN; separate preview and production branches |
+| Static hosting | Serve the built React SPA from S3 through CloudFront, if the exact Free Plan features are eligible |
 | Cognito User Pool | Authenticate planners and issue JWTs; federation and account recovery are configuration decisions |
 | API Gateway HTTP API | TLS entry point, route limits, JWT validation, throttling and access logs with body logging disabled |
 | TypeScript API Lambda | Check caller identity and event ownership, validate cloud requests, enforce revisions/idempotency, atomically write job/idempotency/input/outbox records |
@@ -233,10 +256,14 @@ proven infeasibility.
 The API records the accepted plan ID and current event revision with the repair
 job. The repair task invokes the existing repair contract and returns a proposed
 problem/assignment. The independent verifier checks it. A verified outcome is
-stored as `PROPOSED`; the accepted plan pointer and current event revision do not
-change. The planner must explicitly accept it. Acceptance conditionally publishes
-the proposed revision and accepted plan pointer together. Rejection leaves the
-accepted state unchanged.
+stored as a repair proposal; the accepted plan pointer and current event revision
+do not change. The planner must explicitly accept it. The API provides a
+paginated repair-history list/detail and repair-ID accept/reject routes; the job
+itself retains its actual `JobState` status, and `PROPOSED` is a
+result/presentation description. Acceptance conditionally publishes the proposed
+revision and accepted plan pointer together. Rejection leaves the accepted state
+unchanged. See the [canonical v1 API contract](CLOUD_API_CONTRACT.md) for exact
+response fields, pagination, status codes and decision conflict behavior.
 
 If durable job creation succeeds but workflow start fails, the future dispatcher
 must retry with the same generation-specific deterministic execution name,
@@ -317,18 +344,20 @@ plan publication must all be safe to retry by `jobId` and task step. See
   and running jobs; no such cloud recovery infrastructure is implemented.
 - A failed or rejected repair never changes the active accepted plan.
 
-## ₹0 budget and AWS free-usage limits
+## Free Plan credit boundary and AWS usage limits
 
-The approved initial spending limit is ₹0. No paid service usage, overages,
-optional paid features or paid-plan upgrades are authorized. Free allowances are
-conditional on service, account, region, feature and usage; this list does **not**
-guarantee that the whole architecture runs at zero cost.
+The maximum approved out-of-pocket spend is ₹0. The user authorizes the full
+available credits only for usage covered by the Free Plan. Do not upgrade, use
+paid-only features, or create resources outside Free Plan protections. Credits,
+balance and account eligibility still require private verification. Free Plan
+service access and usage terms depend on the service, account, Region, feature
+and usage; this design does **not** establish that every feature is available.
 
 | Category | Current published allowance or offer | Budget implication |
 |---|---|---|
 | Always free | Lambda: 1M requests and 400,000 GB-seconds/month. Step Functions Standard: 4,000 state transitions/month. DynamoDB: 25 GB storage and 25 provisioned WCU/RCU. Cognito Lite/Essentials: 10,000 direct/social MAUs. AWS Budgets without actions: free. | Allowances can be exceeded; DynamoDB on-demand is not covered by provisioned capacity allowance. |
-| Temporary/new-customer offers | New customers may receive up to USD $200 credits; Free account plan lasts up to six months or until credits are exhausted. API Gateway's 1M monthly calls are a 12-month offer for eligible new customers. ECR private storage offers 500 MB/month for one year to new ECR customers. | Eligibility is not assumed. These are time-limited offers, not permanent free service allowances or a ₹0 guarantee. |
-| Amplify Basic | Currently listed at $0 with usage caps and pause behavior; connected AWS services are billed separately. | Use only after plan eligibility and cost review; API, solver, database, logs and image storage are not made free by Amplify. |
+| Free Plan credits | Available credits can cover eligible Free Plan usage; the account closes when credits are exhausted or the plan duration ends. | Actual balance, expiry and service eligibility are unverified. Do not upgrade or use paid-only features. |
+| Static frontend hosting | S3 and CloudFront appear in the reviewed Free Plan service list; Amplify Hosting does not. | Exact project/Region feature eligibility and metered dimensions remain unverified; model S3 storage/requests and CloudFront transfer. |
 | Billable dimensions | API requests/data transfer, Lambda overages, DynamoDB usage beyond provisioned allowances or on-demand writes, PITR/backups, S3, CloudWatch logs/retention, ECR private storage beyond offers, Cognito SMS/advanced features, optional KMS keys and Step Functions transitions above allowance. | Estimate actual usage and obtain explicit approval before creating/enabling chargeable resources. |
 
 The new AWS Free account plan supports only a subset of services/features and does
@@ -341,14 +370,15 @@ not activate such features without explicit approval and account/cost review.
 Recheck official AWS pricing and account terms at implementation time. Estimate
 400-guest snapshot writes, solver duration/memory, polling, logs, image storage,
 backups and retention with the actual usage assumptions. Budget alerts are not an
-instantaneous hard spend cap. The ₹0 target blocks deployment if estimates show
-chargeable usage.
+instantaneous hard spend cap. The ₹0 out-of-pocket boundary blocks deployment if
+any projected usage is ineligible for Free Plan protection or available credits,
+or could otherwise result in an out-of-pocket charge.
 
 Official AWS references checked for this decision: [Free Tier FAQs](https://aws.amazon.com/free/free-tier-faqs/), [account plan limits](https://docs.aws.amazon.com/us_en/awsaccountbilling/latest/aboutv2/free-tier-plans.html), [project Region mapping](https://docs.aws.amazon.com/accounts/latest/reference/project-regions.html), [services supported by the new Free account experience](https://docs.aws.amazon.com/accounts/latest/reference/supported-services-sign-up-new.html), [Amplify pricing and limits](https://docs.aws.amazon.com/amplify/latest/userguide/pricing.html), [API Gateway pricing](https://aws.amazon.com/api-gateway/pricing/), [Lambda pricing](https://aws.amazon.com/lambda/pricing/), [Step Functions pricing](https://aws.amazon.com/step-functions/pricing/), [DynamoDB pricing](https://aws.amazon.com/dynamodb/pricing/), [Cognito pricing](https://aws.amazon.com/cognito/pricing/), [ECR pricing](https://aws.amazon.com/ecr/pricing/), and [AWS Budgets pricing](https://aws.amazon.com/aws-cost-management/aws-budgets/pricing/). Recheck current terms before implementation.
 
 ## Mandatory pre-deployment checklist
 
-- [ ] Verify AWS account eligibility and account plan; do not assume new-customer credits.
+- [ ] Verify AWS account eligibility, actual plan, available credit balance and expiry privately; use credits only for eligible Free Plan project usage.
 - [ ] Verify each required service and feature is available in `ap-south-1` for the actual account plan; resolve the India Free account/Sydney mapping.
 - [ ] Estimate usage-based costs for the actual 400-guest workload, ARM64 image, DynamoDB writes, polling, logs, backups and retention.
 - [ ] Configure billing alerts and budget controls; understand these do not guarantee a hard ₹0 cap.
@@ -380,6 +410,6 @@ review include:
 - Guest-data residency, retention, deletion, export and backup periods.
 - Expected active planners, events, simultaneous edits and solves.
 - Whether the 20-second target is solver time, median job time, or end-to-end percentile objective.
-- If actual estimates do not fit ₹0, cloud deployment remains blocked until a new explicit budget decision is made.
+- If actual estimates or usage paths could create out-of-pocket charges or require paid-only features, cloud deployment remains blocked. The existing credit authorization does not permit an upgrade.
 
 Service defaults are not substitutes for these decisions.

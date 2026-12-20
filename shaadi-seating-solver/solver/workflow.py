@@ -320,6 +320,30 @@ class WorkflowRepository(Protocol):
         """
         ...
 
+    def list_dispatch_candidates(
+        self, now: int, limit: int
+    ) -> list[tuple[JobRecord, DispatchOutboxRecord]]:
+        """Return due pending or expired claimed outboxes for reconciliation."""
+        ...
+
+    def get_job_for_execution(self, job_id: str) -> JobRecord | None:
+        """Load one job for a trusted worker, validating its event relationship."""
+        ...
+
+    def get_dispatch_outbox(
+        self, job_id: str, generation: int
+    ) -> DispatchOutboxRecord | None:
+        """Load an outbox only when its job/event relationship is intact."""
+        ...
+
+    def list_expired_worker_jobs(self, now: int, limit: int) -> list[JobRecord]:
+        """Return running jobs whose lease or immutable deadline needs recovery."""
+        ...
+
+    def list_expired_deadline_jobs(self, now: int, limit: int) -> list[JobRecord]:
+        """Return nonterminal jobs at or beyond their immutable deadline."""
+        ...
+
     def confirm_dispatch(
         self, job_id: str, generation: int, lease_token: str, lease_epoch: int, now: int
     ) -> DispatchOutboxRecord:
@@ -352,6 +376,7 @@ class WorkflowRepository(Protocol):
         lease_epoch: int,
         now: int,
         observation: ExecutionObservation,
+        retry_policy: RetryPolicy | None = None,
     ) -> DispatchReconciliation:
         """Reconcile the deterministic execution while holding the current lease."""
         ...
@@ -738,6 +763,7 @@ def reconcile_dispatch(
     lease_epoch: int,
     now: int,
     observation: ExecutionObservation,
+    retry_policy: RetryPolicy | None = None,
 ) -> DispatchReconciliation:
     """Resolve uncertain start outcomes without changing execution identity."""
     _validate_pair(job, outbox)
@@ -764,17 +790,51 @@ def reconcile_dispatch(
     if observation.state == "ABSENT":
         if job.status != "DISPATCHING":
             raise WorkflowConflict("An absent execution cannot replace a newer job state.")
-        retry_job = replace(job, status="QUEUED", retry_at=now)
-        retry_outbox = replace(
-            outbox,
-            status="PENDING",
-            available_at=now,
-            lease_token=None,
-            lease_expires_at=None,
-            reconciliation_required=False,
-            last_error_code=None,
+        if retry_policy is None:
+            retry_job = replace(job, status="QUEUED", retry_at=now)
+            retry_outbox = replace(
+                outbox,
+                status="PENDING",
+                available_at=now,
+                lease_token=None,
+                lease_expires_at=None,
+                reconciliation_required=False,
+                last_error_code=None,
+            )
+        else:
+            _require_retry_policy(
+                retry_policy.max_attempts,
+                retry_policy.base_delay_seconds,
+                retry_policy.max_delay_seconds,
+            )
+            can_retry = outbox.attempt_count < retry_policy.max_attempts
+            retry_at = (
+                now + _backoff(
+                    outbox.attempt_count,
+                    retry_policy.base_delay_seconds,
+                    retry_policy.max_delay_seconds,
+                )
+                if can_retry
+                else None
+            )
+            retry_job = replace(
+                job,
+                status="QUEUED" if can_retry else "FAILED",
+                retry_at=retry_at,
+                error_code="DISPATCH_UNAVAILABLE",
+            )
+            retry_outbox = replace(
+                outbox,
+                status="PENDING" if can_retry else "DEAD",
+                available_at=retry_at if retry_at is not None else outbox.available_at,
+                lease_token=None,
+                lease_expires_at=None,
+                reconciliation_required=False,
+                last_error_code="DISPATCH_UNAVAILABLE",
+            )
+        return DispatchReconciliation(
+            retry_job, retry_outbox, "RETRY" if retry_job.status == "QUEUED" else "FAILED"
         )
-        return DispatchReconciliation(retry_job, retry_outbox, "RETRY")
     confirmed = replace(
         outbox,
         status="CONFIRMED",

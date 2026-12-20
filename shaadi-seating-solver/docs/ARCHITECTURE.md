@@ -1,5 +1,13 @@
 # Architecture
 
+> **Legacy architecture sketch — superseded.** This original sketch predates the
+> single-owner cloud API and Free Plan cost review. Do not use its Amplify Data,
+> AppSync, direct browser data access, mutation or subscription flows as the
+> current target. The current provider-independent and AWS target is documented
+> in [PRODUCTION_ARCHITECTURE.md](PRODUCTION_ARCHITECTURE.md) and
+> [CLOUD_IMPLEMENTATION_PLAN.md](CLOUD_IMPLEMENTATION_PLAN.md). Deployment still
+> requires account/Region/feature verification and explicit resource approval.
+
 ## 1. Overview
 
 ```mermaid

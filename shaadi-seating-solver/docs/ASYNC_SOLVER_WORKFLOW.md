@@ -1,23 +1,39 @@
 # Asynchronous solve and repair workflow proposal
 
-**Status: approved target workflow design; no Step Functions or Lambda workflow is deployed. Initial AWS spend authorization is ₹0; deployment is blocked pending account, Region and cost checks.**
+**Status: approved target workflow design. Provider-independent dispatch and worker execution are implemented in `solver/workflow_engine.py` against the separate local SQLite durable repository. No Step Functions or Lambda workflow is deployed. The user authorizes available credits only for eligible Free Plan usage; out-of-pocket spend is ₹0. Deployment is blocked pending account, Region and cost checks.**
 
 The solver itself remains synchronous and AWS-independent. The cloud API makes
 solve and repair asynchronous by recording an immutable job input, job,
 idempotency reservation and outbox item, then returning a job ID. A dispatcher
 starts or reconciles the Step Functions Standard execution. Job states and plans
-are proposed as durable DynamoDB records. Workflow inputs contain IDs and
+are durable local records and proposed DynamoDB records. Workflow inputs contain IDs and
 revision numbers, not guest records.
 The event has one owner; authorization uses verified Cognito JWT claims. The
 frontend polls job status. Collaboration and real-time subscriptions are deferred.
+The HTTP status envelope, result references, repair-history routes and decision
+responses are defined only in the [Cloud API contract](CLOUD_API_CONTRACT.md);
+this document defines workflow transitions, not a second HTTP schema.
+
+The provider-independent worker execution boundary is implemented locally in
+`solver/handlers/worker.py` and `solver/workflow_engine.py`. It accepts only a
+job ID and generation, loads immutable input through the injected durable
+repository after a fenced claim, invokes the existing application handler, and
+independently verifies feasible results before publication. The ARM64 local
+container smoke results and limitations are recorded in
+[Worker packaging and local verification](WORKER_PACKAGING.md). The standard
+worker Lambda handler still fails closed until trusted runtime bootstrap and
+deployed IAM/resources are configured. Phase 18.6 supplies provider-injected
+DynamoDB/S3 repository code; fake tests do not verify AWS behavior.
 
 ## Workflow envelope
 
-The future API writes the complete canonical request as an immutable, owner-scoped
+The API writes the complete canonical request as an immutable, owner-scoped
 job-input record, together with the queued job, idempotency reservation and
 dispatch outbox item in one repository transaction. The job references that input
 and pins its source revision and (for repair) base plan ID. A separate dispatcher
-claims the outbox before starting the workflow. Step Functions receives only:
+claims the outbox before starting the workflow. The provider-independent engine
+uses an injected execution starter with the same stable execution name and ID-only
+payload. Step Functions receives only:
 
 ```json
 {
@@ -76,8 +92,10 @@ claimed outbox work dead; a confirmed outbox remains confirmation of a start tha
 already occurred. It preserves a recorded workflow-failure classification. The
 operation is idempotent for the same deadline failure. The repository must make
 the job/outbox changes atomic. A proposed deadline index and scheduled recovery
-scan find overdue jobs in every nonterminal state. This recovery and its durable
-adapter are not implemented.
+scan find overdue jobs in every nonterminal state. Local SQLite persistence for
+this transition exists in `SQLiteDurableRepository`; the DynamoDB adapter emits
+the required sparse index attributes and implements recovery operations, but no
+cloud scheduled scan or AWS index has been provisioned or tested.
 
 ### Non-reusable lease fencing
 
@@ -163,9 +181,11 @@ sequenceDiagram
    fails verification; it is not saved as a ready plan.
 6. **Finalize:** Store immutable result data and conditionally compare the event's
    current revision to `sourceRevision`. If equal, the durable workflow job becomes
-   `SUCCEEDED`; the API presents a solve result as `READY` and a repair result as
-   `PROPOSED`, available for explicit acceptance. If different, the job becomes
-   `STALE`; it cannot change the event head or accepted-plan pointer.
+   `SUCCEEDED`; the job API response retains that status and includes a typed
+   solve-plan or repair-proposal result reference. `READY` and `PROPOSED` may be
+   used as result/presentation labels, never as job statuses. A repair remains
+   available for explicit acceptance through its repair ID. If different, the job
+   becomes `STALE`; it cannot change the event head or accepted-plan pointer.
 
 7. **Reconcile terminal execution failure:** A Step Functions execution observed
    as `FAILED`, `TIMED_OUT`, or `ABORTED` is not solver infeasibility. For a
@@ -278,8 +298,11 @@ and [StartExecution](https://docs.aws.amazon.com/step-functions/latest/apirefere
 The provider-independent transition model in `solver/workflow.py` defines these
 durable job states and pure transitions. It has no clock access, storage, network,
 AWS import or solver dependency. The workflow repository protocol describes the
-atomic conditional operations required from a future adapter; no dispatcher,
-durable workflow repository or AWS guarantee is implemented.
+atomic conditional operations required from a repository. A provider-injected
+DynamoDB repository implementation now exists, but no AWS guarantee is
+established. No cloud dispatcher is implemented. The local
+`DurableWorkflowEngine` and `SQLiteDurableRepository` implement dispatcher and
+worker behavior against this contract; they do not provide AWS service behavior.
 
 ```mermaid
 stateDiagram-v2
@@ -313,10 +336,10 @@ infeasibility.
 
 | Solver/workflow event | Durable job state | Plan behavior |
 |---|---|---|
-| CP-SAT optimal/feasible, independent verifier finds zero violations, source revision current | Durable job `SUCCEEDED`; API solve status `READY` | Store unaccepted plan; planner may accept |
+| CP-SAT optimal/feasible, independent verifier finds zero violations, source revision current | Durable job `SUCCEEDED`; job response references the solve plan | Store unaccepted plan; planner may accept |
 | Proven hard-constraint infeasibility | `INFEASIBLE` | Store diagnosis; no assignment can be accepted |
-| Feasible repair, independently verified, revision current | Durable job `SUCCEEDED`; API repair status `PROPOSED` | Store proposal and diff; accepted plan remains unchanged |
-| Solver UNKNOWN/time limit with no solution, solver exception, workflow timeout | `FAILED` (API error presentation `ERROR`) | Store safe error code; no plan acceptance |
+| Feasible repair, independently verified, revision current | Durable job `SUCCEEDED`; job response references a pending repair proposal | Store proposal and diff; accepted plan remains unchanged |
+| Solver UNKNOWN/time limit with no solution, solver exception, workflow timeout | `FAILED` with safe error code | No plan acceptance |
 | Step Functions execution `FAILED`, `TIMED_OUT`, or `ABORTED` | `FAILED` with a corresponding safe workflow error, unless a worker lease is still active | Confirm dispatch; defer final failure while the lease is valid so a verified result can still win; fence worker on expiry |
 | Verifier reports violations or incomplete assignment | `FAILED` with `VERIFICATION_FAILED` | Do not present as a valid plan |
 | Event revision changed before finalization or acceptance | `STALE` | Keep history; do not update current event or accepted plan |

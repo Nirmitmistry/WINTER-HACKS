@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import App from "./App.js";
+import type { SeatingApi } from "./api/domain.js";
+import { AuthProvider } from "./auth/AuthProvider.js";
+import type { AuthClient } from "./auth/types.js";
 
 const optimalResponse = {
   status: "optimal",
@@ -189,6 +192,48 @@ async function acceptDisplayedPlan(): Promise<void> {
 }
 
 describe("seating planner", () => {
+  it("uses the injected asynchronous API adapter instead of the local workspace", async () => {
+    const api = {
+      capabilities: { eventRevisionReads: true, eventCreateIdempotency: true,
+        serverPaginatedRepairHistory: true, asynchronousJobs: true },
+      events: { list: vi.fn().mockResolvedValue([]) },
+    } as unknown as SeatingApi;
+    const authClient: AuthClient = {
+      getAccessToken: vi.fn().mockResolvedValue("test-token"),
+      refreshAccessToken: vi.fn().mockResolvedValue("test-token"),
+      restoreSession: vi.fn().mockResolvedValue({ username: "planner" }),
+      signIn: vi.fn(), confirmSignIn: vi.fn(), signOut: vi.fn(), handleUnauthorized: vi.fn(),
+    };
+    render(<AuthProvider client={authClient}><App api={api} /></AuthProvider>);
+
+    expect(await screen.findByRole("heading", { name: "Events and seating plans" })).toBeTruthy();
+    expect(api.events.list).toHaveBeenCalledOnce();
+    expect(screen.queryByLabelText("Demo fixture")).toBeNull();
+  });
+
+  it("does not make cloud requests before sign-in and opens the cloud workspace after authentication", async () => {
+    const api = {
+      capabilities: { eventRevisionReads: true, eventCreateIdempotency: true,
+        serverPaginatedRepairHistory: true, asynchronousJobs: true },
+      events: { list: vi.fn().mockResolvedValue([]) },
+    } as unknown as SeatingApi;
+    const authClient: AuthClient = {
+      getAccessToken: vi.fn().mockResolvedValue("test-token"),
+      refreshAccessToken: vi.fn().mockResolvedValue("test-token"),
+      restoreSession: vi.fn().mockResolvedValue(null),
+      signIn: vi.fn().mockResolvedValue({ user: { username: "planner" }, nextStep: null }),
+      confirmSignIn: vi.fn(), signOut: vi.fn(), handleUnauthorized: vi.fn(),
+    };
+    render(<AuthProvider client={authClient}><App api={api} /></AuthProvider>);
+    expect(await screen.findByRole("heading", { name: "Sign in to your cloud workspace" })).toBeTruthy();
+    expect(api.events.list).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Email or username"), { target: { value: "planner" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByRole("heading", { name: "Events and seating plans" })).toBeTruthy();
+    expect(api.events.list).toHaveBeenCalledOnce();
+  });
+
   it("shows the selected fixture overview and household data", async () => {
     installFetchMock();
     await renderWorkspace();

@@ -1,20 +1,50 @@
 # Cloud API contract proposal
 
-**Status: approved target cloud transport contract; HTTP transport is not implemented.**
+**Status: approved target cloud transport contract. The provider-independent HTTP handler is implemented and tested with local durable storage; cloud credential verification and deployment are not.**
 The cloud-independent application service and repository protocols are implemented
-in `solver/service.py`; no production repository adapter or cloud route invokes them
-yet. It wraps the existing Python solver contract. Cloud deployment is blocked until
+in `solver/service.py`; `solver/cloud_http.py` routes JSON requests through an
+injected identity boundary to that service. Cloud deployment is blocked until
 account, Region and ₹0 cost checks pass. Do not change `docs/API_CONTRACT.md` or the
 `solver/application.py` operation/result shapes as part of this design.
 
+This document is the canonical source for cloud HTTP routes, headers, status
+codes and response envelopes. `CLOUD_DATA_MODEL.md` is canonical for persisted
+records and transaction write sets; `ASYNC_SOLVER_WORKFLOW.md` is canonical for
+job transitions; other architecture documents summarize and link here.
+
 ## Authentication and ownership
 
-Every `/v1` route requires a Cognito User Pool access token in
-`Authorization: Bearer <JWT>`. API Gateway HTTP API validates the configured token
-issuer, audience, expiry and route scope. The application Lambda takes the caller
-identity from the validated `sub` claim. It never trusts `ownerSub`, `userId`, or
-similar values in a request body. It authorizes the caller against the event owner
+In the proposed deployment, every `/v1` route requires a Cognito User Pool
+access token in `Authorization: Bearer <access-token>`. The frontend is
+configured to obtain it from an Amazon Cognito User Pool session through
+Amplify Auth when `VITE_API_MODE=cloud`. The frontend auth client and token
+provider are implemented, but no Cognito pool, API Gateway authorizer, cloud
+server route or deployment is implemented. API Gateway HTTP API will validate the
+configured issuer, audience, expiry and route scope. The trusted backend must
+take caller identity exclusively from the validated JWT `sub` claim.
+It never trusts owner identity from a request body, query parameter or
+client-controlled header. It authorizes the caller against the event owner
 before reading or changing any event, revision, job, plan, repair or export.
+
+The provider-independent service now accepts only a `VerifiedPrincipal` created
+from an injected credential-verifier result. The `TrustedIdentityBoundary`
+does not decode JWTs or establish cryptographic authenticity. The HTTP handler
+receives a bearer credential and delegates verification to its injected trusted
+verifier (for example, a correctly configured API Gateway JWT authorizer context),
+then passes only the resulting principal to `CloudApplicationService`. No JWT
+verifier, cloud deployment or live credential validation is implemented. Local mode
+continues to use its separate unauthenticated development adapter and does not
+construct or require a cloud principal.
+
+An expired or rejected access token may trigger Amplify session refresh and at
+most one retry only when refresh succeeds. If refresh is unavailable or fails,
+or the retry still receives `401`, clear the in-memory authenticated workspace
+and require sign-in; do not repeat a non-idempotent request under a new identity.
+An API `401` means the token is missing, invalid or expired; a
+`403` is reserved for an authenticated caller lacking a non-resource permission.
+Event ownership failures use the non-disclosing `404` policy. A `429` response
+includes `Retry-After`; clients pause for at least that duration, apply bounded
+jitter, and do not retry a write with changed content under the same key.
 
 Approved v1 policy: exactly one owner per event. Derive the owner from the
 verified JWT `sub`, store it on the event head, and enforce ownership server-side
@@ -28,9 +58,28 @@ authorization review.
 ## Common rules
 
 - JSON is UTF-8. IDs are opaque stable strings, never display names.
+- JSON request bodies must use `Content-Type: application/json` and are limited
+  to 1 MiB by the provider-independent handler; larger bodies return `413`.
+  CORS headers are emitted only for exact origins in the handler's injected
+  allowlist. Wildcard origins and credentialed cookies are not supported.
 - Event write routes require `If-Match: "rev-{revision}"`. A mismatch returns
   `409 revision_conflict` and does not write.
 - A successful event write returns the new `ETag` and revision.
+- Event creation uses an owner-scoped `Idempotency-Key` because the event ID is
+  allocated by the service. Its namespace is `(verified owner, event-create,
+  key)`. The request fingerprint is computed from canonical UTF-8 JSON for the
+  normalized `name`, `date`, and complete canonical `problem`; generated event
+  IDs and server timestamps are excluded. The event head, revision 1 and
+  idempotency record are written atomically. The first request returns `201`;
+  a retry with the same key and fingerprint returns the same event and ETag with
+  `200`. Reusing the key with a different fingerprint returns `409
+  idempotency_key_reused`. After an ambiguous response, retry the exact request
+  with the same key; never create a second key to determine whether the first
+  event was created. Event-create idempotency retention uses the configured
+  idempotency record expiry; the duration remains an operations decision.
+  The provider-independent service and separate SQLite durable adapter implement
+  owner-scoped event-create idempotency locally. This does not establish a cloud
+  transaction guarantee; the local application event flow remains unchanged.
 - Solve/repair creation requires an `Idempotency-Key` header. The key namespace is
   `(verified owner, event, operation, key)`. The canonical request digest includes
   the source revision and operation payload. A repeated key and identical digest
@@ -60,8 +109,10 @@ authorization review.
   recovery conditionally marks a nonterminal job `FAILED`, preserves any recorded
   workflow-failure code, fences worker/dispatcher tokens, and marks pending or
   claimed outbox work dead. A confirmed outbox remains confirmed. The job/outbox
-  update must be atomic. This deadline and recovery design is provider-independent;
-  it has no durable implementation or cloud verification.
+  update must be atomic. The separate local `SQLiteDurableRepository` persists
+  this transition transactionally. The DynamoDB adapter code and sparse scan-key
+  attributes exist, but no scheduled cloud scan, provisioned index, or AWS
+  recovery behavior is implemented/deployed or verified.
 - Worker and dispatcher leases use separate monotonic fencing epochs stored on
   the job (`workerEpoch`, `dispatcherEpoch`). A trusted repository generates a
   cryptographically secure opaque token independently of request-controlled
@@ -105,10 +156,32 @@ one new immutable revision. A stale precondition returns `409` without changing
 the event. This boundary prevents partial guest/household edits from exposing
 inconsistent membership or derived values.
 
+Event collection and detail response envelopes are:
+
+```json
+{"events":[{"eventId":"evt_01J...","name":"Winter reception","date":"2027-02-14","revision":1,"createdAt":"2026-12-20T09:31:00Z","updatedAt":"2026-12-20T09:31:00Z"}],"nextCursor":null}
+```
+
+`GET /v1/events` accepts `limit` (default 50, maximum 100) and opaque `cursor`
+query parameters. It returns all pages through `nextCursor`; the same
+`{events,nextCursor}` page envelope is used for plan summaries with the
+collection key `plans` and the same limit/cursor rules. `GET
+/v1/events/{eventId}` returns a direct event detail object containing the event
+summary fields, complete `problem`, and nullable `acceptedPlanId`. The historical
+revision route returns a direct `{eventId,revision,createdAt,problem}` object.
+Event detail reads and successful writes carry `ETag: "rev-{revision}"`; updates
+send the matching quoted value in `If-Match`. `PUT` returns the direct updated
+event detail object. `POST /v1/events` returns the direct event summary; after
+creation the client reads the detail route to obtain the canonical problem and
+accepted-plan reference.
+
 Individual guest, household, table/hall and rule read/write routes are deferred in
 v1. Frontend forms may edit those entities locally, but persist a complete
 candidate event through the `PUT` above. Event deletion is soft/unavailable first;
 physical purge timing and backup treatment require a separate retention decision.
+The `DELETE /v1/events/{eventId}` row above remains a target contract only: the
+provider-independent handler does not implement deletion requests or a purge
+queue until the deletion lifecycle and retention policy are approved.
 
 ### Create event example
 
@@ -127,7 +200,10 @@ Content-Type: application/json
 }
 ```
 
-The empty arrays here only illustrate the envelope. Production validation returns
+The client does not supply an event ID; the provider-independent handler allocates
+one on the first successful request and passes the canonical request fingerprint
+and idempotency key to the service/repository boundary. The local durable adapter
+returns the original event for matching retries. The empty arrays here only illustrate the envelope. Production validation returns
 field issues if a usable event lacks required tables or valid household references.
 
 ## Solve job endpoints
@@ -151,7 +227,7 @@ rather than waiting for CP-SAT:
 {
   "jobId": "job_01J...",
   "eventId": "evt_01J...",
-  "kind": "solve",
+  "jobType": "solve",
   "status": "QUEUED",
   "sourceRevision": 12,
   "statusUrl": "/v1/jobs/job_01J..."
@@ -160,76 +236,272 @@ rather than waiting for CP-SAT:
 
 ### `GET /v1/jobs/{jobId}`
 
-Returns `200` with a presentation status of `QUEUED`, `DISPATCHING`, `RUNNING`,
-`READY`, `PROPOSED`, `INFEASIBLE`, `ERROR`, `STALE`, or `CANCELLED`. The durable
-provider-independent job states are `QUEUED`, `DISPATCHING`, `RUNNING`,
-`SUCCEEDED`, `INFEASIBLE`, `FAILED`, `CANCELLED`, and `STALE`. A durable
-`SUCCEEDED` maps to `READY` for solve and `PROPOSED` for repair; `FAILED` maps to
-`ERROR`. `REJECTED` is a repair decision/history state, not a job status.
-`INFEASIBLE` is a completed business outcome, not an HTTP error. `ERROR` may
-include a sanitized code such as `SOLVER_TIMEOUT`,
-`SOLVER_UNKNOWN`, `SOLVER_FAILURE`, `VERIFICATION_FAILED`,
-`JOB_DEADLINE_EXCEEDED`,
-`WORKFLOW_EXECUTION_FAILED`, `WORKFLOW_EXECUTION_TIMED_OUT`, or
-`WORKFLOW_EXECUTION_ABORTED`. It must never claim proven infeasibility for an
-unknown or timed-out solve. Workflow execution codes are fixed safe categories;
-provider error/cause text is not returned or logged. If a worker still owns a
-valid lease when its workflow reports terminal failure, the job remains
-recoverable until the worker publishes a verified result or the lease expires
-and fences it.
+Returns `200` with this common envelope. `createdAt` is RFC 3339 UTC serialized
+from the job creation timestamp. The current `JobRecord` guarantees no
+`updatedAt`, `startedAt`, or `completedAt`; those fields are omitted until the
+record model persists them. `result` and `error` are mutually exclusive.
+`diagnostics` is nullable and may be omitted when the existing `Solution` inside
+`result` already carries diagnostics.
+
+```json
+{
+  "jobId": "job_01J...",
+  "eventId": "evt_01J...",
+  "jobType": "solve",
+  "status": "QUEUED",
+  "sourceRevision": 12,
+  "createdAt": "2026-12-20T09:31:00Z",
+  "result": null,
+  "error": null,
+  "diagnostics": null
+}
+```
+
+The only job status values are the provider-independent `JobState` values:
+`QUEUED`, `DISPATCHING`, `RUNNING`, `SUCCEEDED`, `INFEASIBLE`, `FAILED`,
+`CANCELLED`, and `STALE`. `TIMED_OUT` and `ABORTED` are workflow execution
+observations, not job states: they produce `status: "FAILED"` with distinct
+`WORKFLOW_EXECUTION_TIMED_OUT` or `WORKFLOW_EXECUTION_ABORTED` error codes. A
+workflow `FAILED` observation uses `WORKFLOW_EXECUTION_FAILED`. `READY`,
+`PROPOSED`, and `ERROR` are not job states; use the result reference or error
+object. `REJECTED` is a repair decision, never a job status.
+
+`result` refers to existing plan/repair records or contains the existing
+`Solution` where there is no plan to fetch. A solve success references its plan;
+a repair success references its repair proposal and candidate plan. The `Solution`
+and `RepairResult` content, including explanations and diagnostics, retains the
+existing `API_CONTRACT.md` shapes. A stale result has no published result
+reference. A terminal job is immutable: subsequent reads return the same status,
+safe error/result references and diagnostics; result records are fetched through
+the plan or repair detail routes below. Replaying a completed job submission with
+the same idempotency key and request digest returns that same job, not a new run.
+
+`error` is either `null` or `{ "code": string, "message": string }`. Codes are
+safe allowlisted values such as `SOLVER_TIMEOUT`, `SOLVER_UNKNOWN`,
+`SOLVER_FAILURE`, `VERIFICATION_FAILED`, `JOB_DEADLINE_EXCEEDED`,
+`WORKER_INTERRUPTED`, `WORKER_LEASE_EXPIRED`, `WORKFLOW_EXECUTION_FAILED`,
+`WORKFLOW_EXECUTION_TIMED_OUT`, `WORKFLOW_EXECUTION_ABORTED`, `STALE_REVISION`,
+and `STALE_BASE_PLAN`. Messages come from server-side templates. Never include
+stack traces, causes, infrastructure details, tokens or guest data. A terminal
+job cannot be resumed in place: a new attempt requires a new job and idempotency
+key. Request-level `429` and `503` responses are retryable as described below;
+`503` means durable job acceptance did not occur, so retry the exact request
+with the same key. No unsupported `retryable` field is added to `JobRecord`.
+
+### Job response examples
+
+Running job:
+
+```json
+{
+  "jobId": "job_run_01J...", "eventId": "evt_01J...", "jobType": "solve",
+  "status": "RUNNING", "sourceRevision": 12,
+  "createdAt": "2026-12-20T09:31:00Z", "result": null, "error": null,
+  "diagnostics": null
+}
+```
+
+Successful solve:
+
+```json
+{
+  "jobId": "job_solve_01J...", "eventId": "evt_01J...", "jobType": "solve",
+  "status": "SUCCEEDED", "sourceRevision": 12,
+  "createdAt": "2026-12-20T09:31:00Z",
+  "result": { "kind": "plan", "planId": "plan_01J...", "solverStatus": "feasible" },
+  "error": null, "diagnostics": null
+}
+```
+
+Proven infeasible solve:
+
+```json
+{
+  "jobId": "job_infeasible_01J...", "eventId": "evt_01J...", "jobType": "solve",
+  "status": "INFEASIBLE", "sourceRevision": 12,
+  "createdAt": "2026-12-20T09:31:00Z",
+  "result": { "kind": "solver_result", "solution": {
+    "status": "infeasible", "engine": "cpsat", "seed": 42,
+    "assignments": {}, "metrics": null, "explanations": null,
+    "diagnostics": { "reasons": ["Capacity is insufficient."],
+      "suggestions": ["Add tables or reduce the guest count."],
+      "relaxedGroups": [] }
+  } },
+  "error": null
+}
+```
+
+For this result variant, diagnostics remain inside the existing `Solution`
+object; the optional envelope-level `diagnostics` field is omitted to avoid
+duplicating them. The `Solution` object is unchanged.
+
+Successful repair proposal:
+
+```json
+{
+  "jobId": "job_repair_01J...", "eventId": "evt_01J...", "jobType": "repair",
+  "status": "SUCCEEDED", "sourceRevision": 12,
+  "createdAt": "2026-12-20T09:31:00Z",
+  "result": { "kind": "repair_proposal", "repairId": "repair_01J...",
+    "candidatePlanId": "plan_candidate_01J...", "solverStatus": "feasible" },
+  "error": null, "diagnostics": null
+}
+```
+
+Failed solver job:
+
+```json
+{
+  "jobId": "job_failed_01J...", "eventId": "evt_01J...", "jobType": "solve",
+  "status": "FAILED", "sourceRevision": 12,
+  "createdAt": "2026-12-20T09:31:00Z", "result": null,
+  "error": { "code": "SOLVER_FAILURE", "message": "The solver could not complete this request." },
+  "diagnostics": null
+}
+```
+
+Timed-out workflow execution:
+
+```json
+{
+  "jobId": "job_timeout_01J...", "eventId": "evt_01J...", "jobType": "repair",
+  "status": "FAILED", "sourceRevision": 12,
+  "createdAt": "2026-12-20T09:31:00Z", "result": null,
+  "error": { "code": "WORKFLOW_EXECUTION_TIMED_OUT", "message": "The workflow timed out." },
+  "diagnostics": null
+}
+```
+
+Stale solve result:
+
+```json
+{
+  "jobId": "job_stale_01J...", "eventId": "evt_01J...", "jobType": "solve",
+  "status": "STALE", "sourceRevision": 12,
+  "createdAt": "2026-12-20T09:31:00Z", "result": null,
+  "error": { "code": "STALE_REVISION", "message": "The event changed while this job was running." },
+  "diagnostics": null
+}
+```
+
+Cancellation has `status: "CANCELLED"`, `result: null`, `error: null`, and
+`diagnostics: null`. The queued envelope above is the accepted-submission example.
+
+`INFEASIBLE` means the solver proved infeasibility under the unchanged hard
+constraints. `UNKNOWN`, solver timeout, verification failure, worker failure,
+workflow failure, and workflow timeout/abort map to `FAILED` with a safe code,
+never `INFEASIBLE`. If a terminal workflow failure is observed while a worker
+lease remains active, the bounded publication grace period in
+`ASYNC_SOLVER_WORKFLOW.md` applies before the final `FAILED` response is visible.
 
 In the proposed worker repository contract, recording a terminal workflow
 failure preserves an active worker's existing lease as a bounded opportunity to
 publish a verified result. Heartbeat updates must condition on the absence of
 pending workflow-failure identity fields; they cannot extend that lease. At
 expiry, recovery finalizes the sanitized workflow error and fences the old token.
-This cloud behavior is not implemented by the current HTTP adapter or a durable
-repository.
-
-```json
-{
-  "jobId": "job_01J...",
-  "eventId": "evt_01J...",
-  "kind": "solve",
-  "status": "READY",
-  "sourceRevision": 12,
-  "planId": "plan_01J...",
-  "solverStatus": "feasible",
-  "verification": { "verified": true, "violations": 0 },
-  "createdAt": "2026-12-20T09:31:00Z",
-  "completedAt": "2026-12-20T09:31:20Z"
-}
-```
+The local durable repository applies these workflow transitions, but there is no
+cloud workflow finalizer or deployed repository implementation.
 
 ### `POST /v1/jobs/{jobId}/cancel`
 
 This proposed owner-only operation cancels only a `QUEUED` job whose outbox is
 still `PENDING`. The repository must atomically transition both job and outbox
 to `CANCELLED`; if dispatch already claimed the outbox or the worker started, it
-returns `409 invalid_operation` and leaves both records unchanged. No cancellation
-route is implemented in the current local adapter.
+returns `409 invalid_operation` and leaves both records unchanged. This remains a
+target contract only; neither the local development adapter nor the
+provider-independent HTTP handler implements a cancellation route.
 
 ### Plan retrieval and decision
 
 - `GET /v1/events/{eventId}/plans` — paginated plan summaries.
 - `GET /v1/events/{eventId}/plans/{planId}` — result, metrics, explanation and
   assignments; the server checks current ownership and verification record.
-- `POST /v1/events/{eventId}/plans/{planId}/accept` — requires `If-Match` for the
-  current event revision. A verified `READY` plan must refer to that exact
-  `sourceRevision`; metadata-only edits also make older plans stale. A
-  verified repair proposal may publish its candidate revision atomically. Returns
-  `200` with accepted plan ID and resulting revision.
-- `POST /v1/events/{eventId}/plans/{planId}/reject` — explicitly rejects a repair
-  proposal; leaves the accepted plan and current revision unchanged.
+- `POST /v1/events/{eventId}/plans/{planId}/accept` — accepts a verified solve
+  plan only, requires `If-Match` for the current event revision, and requires the
+  plan's `sourceRevision` to match it. Metadata-only edits also make older plans
+  stale. Returns `200` with `{"planId":"...","resultingRevision":13}`; the
+  client then reads the plan detail route for the accepted plan. Repair
+  proposals are decided through the repair-ID routes below.
 
-There is no “accept” operation for `INFEASIBLE`, `ERROR`, stale, or unverified
-assignments. A proposed repair is never accepted automatically. Accepting a repair
-must verify the stored candidate again, compare `If-Match` with its
-`sourceRevision`, and atomically publish the candidate problem as the next event
-revision while advancing the accepted-plan pointer and recording the decision. A
-failed check changes none of those active values. Rejecting a pending repair
-records rejection while leaving the event revision and accepted-plan pointer
-unchanged.
+The plan collection uses `{ "plans": [...], "nextCursor": null }` and accepts
+`limit` and opaque `cursor` query parameters. Plan detail routes return the direct
+plan summary fields plus the complete `problem` and nested `solution`.
+
+There is no “accept” operation for `INFEASIBLE`, `FAILED`, `STALE`, or unverified
+assignments. A proposed repair is never accepted automatically.
+
+### Repair history and decisions
+
+- `GET /v1/events/{eventId}/repairs?limit={n}&cursor={opaque}` — returns one
+  owner-authorized page, default `limit=50`, maximum `100`, ordered by
+  `createdAt` descending then `repairId` ascending. Response:
+  `{"repairs":[...],"nextCursor":"..."}`; `nextCursor` is `null` on the last
+  page. The cursor is opaque and scoped to the owner and event.
+- `GET /v1/events/{eventId}/repairs/{repairId}` — returns one history item and
+  its existing `RepairResult` when available. Cross-owner and nonexistent
+  resources both return the non-disclosing `404 not_found` response.
+- `POST /v1/events/{eventId}/repairs/{repairId}/accept` — requires
+  `If-Match: "rev-{sourceRevision}"`. Atomically confirms the proposal is
+  `PENDING`, belongs to the event, was built from the currently accepted
+  `basePlanId` and current source revision, and has a verified feasible
+  candidate. It publishes that candidate as the next immutable event revision,
+  advances the accepted-plan pointer and records acceptance in one transaction.
+  Returns `200` with the updated repair item, accepted `candidatePlanId` and
+  `resultingRevision`. On stale state it returns `409 revision_conflict` without
+  changing the event or proposal decision.
+- `POST /v1/events/{eventId}/repairs/{repairId}/reject` — requires no
+  `If-Match`, because rejection changes only the pending proposal decision and
+  not the event revision or accepted plan. The repository atomically changes
+  `PENDING` to `REJECTED`. Returns `200` with the updated repair item.
+
+`repairId` identifies the proposal/history record; `candidatePlanId` identifies
+the immutable candidate result and is not interchangeable with `repairId`.
+`jobId` identifies the asynchronous computation that produced the proposal.
+History items contain `repairId`, `eventId`, `jobId`, `status`, `decisionStatus`,
+`basePlanId`, `sourceRevision`, nullable `candidatePlanId`, `createdAt`, nullable
+`decisionAt`, and a result/detail reference. Timestamps are RFC 3339 UTC;
+`decisionAt` is `null` while pending. For example:
+
+```json
+{
+  "repairId": "repair_01J...",
+  "eventId": "evt_01J...",
+  "jobId": "job_repair_01J...",
+  "status": "PROPOSED",
+  "decisionStatus": "PENDING",
+  "basePlanId": "plan_01H...",
+  "sourceRevision": 12,
+  "candidatePlanId": "plan_candidate_01J...",
+  "createdAt": "2026-12-20T09:31:20Z",
+  "decisionAt": null
+}
+```
+
+`status` is `PROPOSED` for a
+successfully created proposal; `decisionStatus` is `PENDING`, `ACCEPTED`, or
+`REJECTED`. Processing attempts that end `INFEASIBLE`, `FAILED`, `CANCELLED`, or
+`STALE` remain job records and do not create a repair proposal. A pending proposal
+is stale when its source revision or base plan no longer matches the event's
+current revision and accepted plan; this is derived state, not a new decision or
+workflow status. Explanation and diagnostics reuse the existing
+`RepairResult.solution.explanations` and `.diagnostics` shapes.
+
+`createdAt`, `jobId`, `decisionAt`, and the optional `RepairResult` are carried
+by the provider-independent repair projection and persisted by the local durable
+adapter. The HTTP handler authorizes through the owning event before returning
+that projection. No cloud repository or deployed repair-history route exists.
+
+Decision operations are compare-and-set operations, not idempotent commands.
+Concurrent accept/reject requests serialize on the pending decision condition;
+exactly one can succeed and the other receives `409 invalid_operation` or
+`revision_conflict`. Repeating an already completed decision also returns `409`
+and does not change state. After an ambiguous response, fetch repair detail and
+the event to reconcile; do not blindly resubmit the decision. Acceptance is
+revision-sensitive and uses `If-Match`; rejection is not. The current service
+does not support decision idempotency keys, so the contract does not claim it.
+An acceptance response includes the updated history item and `resultingRevision`;
+a rejection response includes the updated history item and leaves event revision
+and accepted plan unchanged.
 
 ## Repair job endpoints
 
@@ -256,10 +528,11 @@ input before mutable revision/base-plan checks; it does not rewrite the input.
 Before reserving a new key, operation-specific delta validation applies the
 canonical repair transformation in memory; invalid cancel, resize, add-household,
 add-rule or table-removal payloads create no job. Response is `202` with a
-`QUEUED` job. A feasible, verified result ends `PROPOSED`, stores
-the complete `RepairResult` contract, movement diff and separate candidate problem,
-but leaves both the active event revision and accepted-plan pointer untouched
-until explicit approval. A stale proposal cannot be rebased automatically.
+`QUEUED` job. A feasible, verified result ends the job as `SUCCEEDED` and creates
+a repair proposal with `decisionStatus: "PENDING"`; it stores the complete
+`RepairResult` contract, movement diff and separate candidate problem, but leaves
+both the active event revision and accepted-plan pointer untouched until explicit
+approval. A stale proposal cannot be rebased automatically.
 
 ## Error envelope and HTTP status codes
 
@@ -300,25 +573,68 @@ logged.
 
 ## Implemented service boundary versus proposed transport
 
-`solver/service.py` defines an injected `CallerIdentity`, owner-scoped event
+`solver/service.py` defines an injected `VerifiedPrincipal`, owner-scoped event
 operations, job status reads, plan/repair access and decisions, revision checks,
 validated complete problem updates, and job idempotency semantics through
-repository protocols. It has no HTTP status mapping and does not verify JWTs.
-Tests use an in-memory
-repository double with atomic reservation. The local HTTP adapter continues to
-use `SQLiteRepository` directly and is a separate, unauthenticated development
-interface; it is not an implementation of the cloud service protocols. Cognito
-JWT verification, API Gateway routes, DynamoDB/SQLite repository adapters, job
-dispatch, and cloud deployment remain unimplemented.
+repository protocols. The `TrustedIdentityBoundary` and credential-verifier
+protocol are provider-independent; no verifier implementation exists. The HTTP
+handler maps safe service errors to the documented status/envelope shapes. Tests
+use in-memory and separate temporary SQLite repositories.
+`SQLiteDurableRepository` implements service/workflow contracts locally. Phase
+18.6 also adds provider-injected DynamoDB/S3 adapter code, but no AWS calls,
+provisioned resources or deployed persistence are present. The local HTTP adapter continues to use
+`SQLiteRepository` directly and is a separate, unauthenticated development
+interface. Cognito JWT verification, AWS API Gateway integration, DynamoDB/S3
+resource configuration, cloud job dispatch, and cloud deployment remain
+unimplemented. A
+provider-independent API Gateway-shaped event translator exists for local tests.
 
-The service protocols require a future repository to implement atomic event,
-plan and repair state transitions with conditional transaction semantics. The
-provider-independent job/outbox records and transition functions in
-`solver/workflow.py` are implemented and tested locally, but no durable workflow
-repository, dispatcher, or cloud transport exists. The synchronized in-memory
-test double checks service-level behavior only; it is not evidence of durable
-transaction behavior. Durable job creation must write the outbox atomically with
-the job and idempotency record. A dispatcher must claim with a lease, use a
+Phase 18.7 adds `solver/aws_runtime.py`, `solver/handlers/aws_api.py`, and
+`solver/handlers/aws_worker.py`. The HTTP entry point accepts API Gateway HTTP
+API payload format `2.0`, validates the envelope, preserves `rawQueryString`,
+then delegates to `CloudHttpApplication`; it does not trust authorizer claims
+or identity headers. The application verifies the bearer credential through
+the injected `CredentialVerifier`. The worker entry point accepts exactly
+`{"jobId": ..., "generation": ...}` and delegates to the durable workflow
+engine; event/guest data is loaded from persisted job input after fenced claim.
+Both use an explicitly configured warm process runtime and fail closed if it is
+missing. They reject work with under one second of Lambda time remaining and
+use the existing 1 MiB HTTP request limit. These handlers and the composition
+are unit-tested with fakes/local repositories only. No Cognito JWT verifier,
+IAM invoke policy, API Gateway integration, Step Functions starter, configured
+or live AWS runtime, or deployment exists. Restrict worker invocation at the Lambda resource-policy
+boundary to the exact approved workflow principal and state-machine ARN before
+any future deployment.
+
+The verifier injection contract is intentionally stronger than mere JWT
+decoding: the production adapter must validate the signature against trusted
+keys and check the exact configured issuer, audience/client ID, expiration and
+`token_use`; key caching must have bounded lifetime and fail closed when key
+retrieval or validation fails. No verifier implementation or JWKS cache is
+included in this phase. API Gateway HTTP payload v2 includes `rawQueryString`;
+the AWS API adapter carries it into the shared route parser so documented
+pagination parameters are retained. See the [official payload v2 shape](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-develop-integrations-lambda.html#api-gateway-payload-format-version).
+
+The React frontend has separate local and cloud HTTP adapters for the routes and
+DTOs in this contract. Cloud mode is selected explicitly with
+`VITE_API_MODE=cloud` and `VITE_CLOUD_API_URL`; its entry point validates
+`VITE_COGNITO_USER_POOL_ID`, `VITE_COGNITO_USER_POOL_CLIENT_ID`, and
+`VITE_AWS_REGION`, then configures Amplify Auth and injects its session token
+provider. The access token itself must never be placed in Vite environment
+variables. This frontend implementation does not imply that any cloud route,
+Cognito resource, authorizer or deployment exists or is reachable.
+
+The service protocols require adapters to implement atomic event, plan and repair
+state transitions with conditional transaction semantics. The provider-independent
+job/outbox records and transition functions in `solver/workflow.py` are
+implemented and tested locally. `SQLiteDurableRepository` applies them in real
+temporary SQLite transactions. DynamoDB adapter code has deterministic fake
+tests, but no real DynamoDB repository integration, cloud dispatcher, or deployed
+transport exists. The provider-independent local workflow engine uses
+an injected execution starter, not a cloud service integration. The synchronized in-memory test double checks service-level
+behavior only; SQLite evidence does not prove AWS transaction behavior. Durable
+job creation must write the outbox atomically with the job and idempotency record.
+A dispatcher must claim with a lease, use a
 deterministic execution name derived from job ID and generation, reconcile
 uncertain start responses, retry with bounded backoff, and recover due/expired
 outbox records. See `ASYNC_SOLVER_WORKFLOW.md` and `CLOUD_DATA_MODEL.md` for the
@@ -329,5 +645,8 @@ remain unimplemented and unverified.
 
 Polling is the approved initial status mechanism. Use `GET /v1/jobs/{id}` at a
 bounded interval with exponential backoff and jitter; stop polling at terminal
-status and return `Retry-After` while queued/running. Do not run a permanent tight
-polling loop. Real-time subscriptions and WebSocket events are deferred.
+status. A nonterminal job response includes an integer-seconds `Retry-After`
+header as the server's minimum suggested delay. Clients wait at least that long
+before polling again; `429` uses the same minimum-delay rule. Terminal responses
+omit this polling header. Do not run a permanent tight polling loop. Real-time
+subscriptions and WebSocket events are deferred.

@@ -4,7 +4,10 @@
 adapter stores events and related records in SQLite at `.local/shaadi.sqlite3` by
 default, or at the path configured by `SHAADI_DB_PATH`. A local development
 database is not a production backup and must not be uploaded without the owner's
-explicit approval.
+explicit approval. Phase 18.2's cloud-contract test adapter uses a separately
+configured `SQLiteDurableRepository` database and a sibling private snapshot
+directory; it does not open, migrate, or replace the application's local DB.
+The new adapter is not a migration target or a cloud service.
 
 ## Goals and safeguards
 
@@ -81,14 +84,15 @@ For each package:
 
 Large problem/result snapshots use the same private S3-reference path as normal
 cloud writes, with service-managed encryption by default. Check DynamoDB item size
-before every write. The current roughly 99 KiB revision snapshot consumes about
-198 WCU for that revision item alone when written with `TransactWriteItems`
-(roughly 99 normal WCUs by item-size rounding, doubled for transactional writes).
-This excludes other transaction items and applicable index writes, so the complete
-transaction may consume more. This exceeds the 25 provisioned WCU always-free
-allowance; on-demand capacity is metered. Include migration and ongoing writes in
-cost estimates and block migration if the ₹0 target cannot be met. This estimate
-does not authorize deployment or paid AWS usage.
+before every write. The checked-in fixture is 98,750 bytes as pretty JSON and
+58,825 bytes as canonical compact JSON; a representative native Map/List revision
+item is estimated at 45,004 bytes (44 KiB), or about 88 WCU for that item alone
+when written with `TransactWriteItems`. This excludes other transaction items
+and applicable index writes, so the complete transaction may consume more. This
+is not a dependable single-second write at 25 provisioned WCU; on-demand capacity
+is metered. Include migration and ongoing writes in cost estimates and block
+migration if the ₹0 target cannot be met. This estimate does not authorize
+deployment or paid AWS usage. See [DYNAMODB_COST_OPTIMIZATION.md](DYNAMODB_COST_OPTIMIZATION.md).
 
 ### 5. Verify and cut over
 

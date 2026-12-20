@@ -11,10 +11,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
+from identity import VerifiedPrincipal
 from seating.io import (
     ValidationError,
     delta_from_dict,
@@ -26,18 +28,17 @@ from seating.io import (
 from seating.model import Problem
 from seating.repair import validate_delta
 from seating.verify import verify
-from workflow import MAX_JOB_EXECUTION_DURATION_SECONDS, JobInputRecord, JobOperation, JobRecord
+from workflow import (
+    MAX_JOB_EXECUTION_DURATION_SECONDS,
+    EventRevisionRecord,
+    JobInputRecord,
+    JobOperation,
+    JobRecord,
+)
 
 JsonObject = dict[str, object]
 _VARIANTS = frozenset({"balanced", "warmth_first", "affinity_first"})
 _IDENTITY_PATTERN = re.compile(r"^[^\x00-\x1f\x7f]+$")
-
-
-@dataclass(frozen=True)
-class CallerIdentity:
-    """Authenticated subject injected by a trusted transport boundary."""
-
-    subject: str
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,8 @@ class EventRecord:
     event_date: str | None
     revision: int
     problem: JsonObject
+    created_at: int | None = None
+    updated_at: int | None = None
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,7 @@ class PlanRecord:
     problem: JsonObject
     solution: JsonObject
     source_revision: int
+    created_at: int | None = None
 
 
 @dataclass(frozen=True)
@@ -70,6 +74,10 @@ class RepairRecord:
     resulting_plan_id: str | None
     source_revision: int
     decision: str
+    job_id: str | None = None
+    created_at: int | None = None
+    decision_at: int | None = None
+    result: JsonObject | None = None
 
 
 class ServiceError(Exception):
@@ -170,9 +178,21 @@ class EventRepository(Protocol):
 
     def get_owned_event(self, event_id: str, owner_sub: str) -> EventRecord | None: ...
 
+    def get_owned_revision(
+        self, event_id: str, owner_sub: str, revision: int
+    ) -> EventRevisionRecord | None:
+        """Read an immutable revision only after checking its parent owner."""
+        ...
+
     def list_owned_events(self, owner_sub: str) -> list[EventRecord]: ...
 
     def create_event(self, event: EventRecord) -> EventRecord: ...
+
+    def create_or_get_event(
+        self, event: EventRecord, *, key: str, request_hash: str
+    ) -> tuple[EventRecord, bool]:
+        """Atomically create or return an owner-scoped event-create retry."""
+        ...
 
     def update_event(
         self,
@@ -198,6 +218,10 @@ class EventRepository(Protocol):
 class PlanRepository(Protocol):
     """Plan reads and decisions scoped to an already authorized event."""
 
+    def save_plan(self, plan: PlanRecord) -> PlanRecord:
+        """Persist an immutable plan snapshot and metadata pointer once."""
+        ...
+
     def get_plan(self, event_id: str, plan_id: str) -> PlanRecord | None: ...
 
     def list_plans(self, event_id: str) -> list[PlanRecord]: ...
@@ -220,6 +244,10 @@ class PlanRepository(Protocol):
 
 class RepairRepository(Protocol):
     """Repair reads and state transitions scoped to an authorized event."""
+
+    def save_repair(self, repair: RepairRecord) -> RepairRecord:
+        """Persist one immutable repair proposal before an explicit decision."""
+        ...
 
     def get_repair(self, event_id: str, repair_id: str) -> RepairRecord | None: ...
 
@@ -262,6 +290,14 @@ class JobRepository(Protocol):
     """
 
     def get_job(self, event_id: str, job_id: str) -> JobRecord | None: ...
+
+    def get_job_for_owner(self, owner_sub: str, event_id: str, job_id: str) -> JobRecord | None: ...
+
+    def get_job_by_owner(self, owner_sub: str, job_id: str) -> JobRecord | None: ...
+
+    def get_job_result(self, event_id: str, job_id: str) -> JsonObject | None:
+        """Read the immutable published solver result after event authorization."""
+        ...
 
     def get_job_input(self, owner_sub: str, event_id: str, job_id: str) -> JobInputRecord | None:
         """Read only an immutable input linked to this owned event/job."""
@@ -306,7 +342,7 @@ class CloudApplicationService:
 
     def create_event(
         self,
-        caller: CallerIdentity | None,
+        caller: VerifiedPrincipal | None,
         event_id: str,
         name: str,
         event_date: str | None,
@@ -337,7 +373,61 @@ class CloudApplicationService:
                 RepositoryFailureError("The event could not be created."), error
             ) from None
 
-    def list_events(self, caller: CallerIdentity | None) -> list[EventRecord]:
+    def create_event_idempotent(
+        self,
+        caller: VerifiedPrincipal | None,
+        name: str,
+        event_date: str | None,
+        raw_problem: Mapping[str, object],
+        idempotency_key: str,
+    ) -> tuple[EventRecord, bool]:
+        """Create an event with the documented owner-scoped retry semantics."""
+        owner_sub = _subject(caller)
+        problem = _parse_problem(raw_problem)
+        if not isinstance(name, str) or not name.strip():
+            raise ValidationFailure(("missing_field",))
+        if event_date is not None and not isinstance(event_date, str):
+            raise ValidationFailure(("invalid_date",))
+        if (
+            not isinstance(idempotency_key, str)
+            or not idempotency_key
+            or len(idempotency_key) > 200
+            or not _IDENTITY_PATTERN.fullmatch(idempotency_key)
+        ):
+            raise ValidationFailure(("invalid_idempotency_key",))
+        normalized_name = name.strip()
+        normalized_problem = problem_to_dict(problem)
+        canonical = json.dumps(
+            {"name": normalized_name, "date": event_date, "problem": normalized_problem},
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        request_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        event = EventRecord(
+            uuid.uuid4().hex, owner_sub, normalized_name, event_date, 1, normalized_problem
+        )
+        try:
+            created, is_new = self._events.create_or_get_event(
+                event, key=idempotency_key, request_hash=request_hash
+            )
+            if created.owner_sub != owner_sub:
+                raise RepositoryError("Event adapter returned a mismatched owner.")
+            return created, is_new
+        except RepositoryConflict as error:
+            raise _with_diagnostic(
+                IdempotencyConflictError("The event idempotency key was reused."), error
+            ) from None
+        except RepositoryNotFound as error:
+            raise _with_diagnostic(
+                EventNotFoundError("The requested resource was not found."), error
+            ) from None
+        except RepositoryError as error:
+            raise _with_diagnostic(
+                RepositoryFailureError("The event could not be created."), error
+            ) from None
+
+    def list_events(self, caller: VerifiedPrincipal | None) -> list[EventRecord]:
         owner_sub = _subject(caller)
         try:
             return [
@@ -350,13 +440,28 @@ class CloudApplicationService:
                 RepositoryFailureError("Events could not be loaded."), error
             ) from None
 
-    def get_event(self, caller: CallerIdentity | None, event_id: str) -> EventRecord:
+    def get_event(self, caller: VerifiedPrincipal | None, event_id: str) -> EventRecord:
         owner_sub = _subject(caller)
         return self._owned_event(event_id, owner_sub)
 
+    def get_event_revision(
+        self, caller: VerifiedPrincipal | None, event_id: str, revision: int
+    ) -> EventRevisionRecord:
+        owner_sub = _subject(caller)
+        _require_revision(revision)
+        try:
+            record = self._events.get_owned_revision(event_id, owner_sub, revision)
+        except RepositoryError as error:
+            raise _with_diagnostic(
+                RepositoryFailureError("The event revision could not be loaded."), error
+            ) from None
+        if record is None or record.event_id != event_id or record.revision != revision:
+            raise EventNotFoundError("The requested resource was not found.")
+        return record
+
     def update_event(
         self,
-        caller: CallerIdentity | None,
+        caller: VerifiedPrincipal | None,
         event_id: str,
         expected_revision: int,
         name: str,
@@ -400,7 +505,7 @@ class CloudApplicationService:
                 RepositoryFailureError("The event could not be updated."), error
             ) from None
 
-    def get_plan(self, caller: CallerIdentity | None, event_id: str, plan_id: str) -> PlanRecord:
+    def get_plan(self, caller: VerifiedPrincipal | None, event_id: str, plan_id: str) -> PlanRecord:
         owner_sub = _subject(caller)
         self._owned_event(event_id, owner_sub)
         try:
@@ -415,7 +520,7 @@ class CloudApplicationService:
             raise RepositoryFailureError("The plan repository returned a mismatched record.")
         return plan
 
-    def list_plans(self, caller: CallerIdentity | None, event_id: str) -> list[PlanRecord]:
+    def list_plans(self, caller: VerifiedPrincipal | None, event_id: str) -> list[PlanRecord]:
         owner_sub = _subject(caller)
         self._owned_event(event_id, owner_sub)
         try:
@@ -429,7 +534,7 @@ class CloudApplicationService:
         return plans
 
     def get_repair(
-        self, caller: CallerIdentity | None, event_id: str, repair_id: str
+        self, caller: VerifiedPrincipal | None, event_id: str, repair_id: str
     ) -> RepairRecord:
         owner_sub = _subject(caller)
         self._owned_event(event_id, owner_sub)
@@ -445,7 +550,7 @@ class CloudApplicationService:
             raise RepositoryFailureError("The repair repository returned a mismatched record.")
         return repair
 
-    def list_repairs(self, caller: CallerIdentity | None, event_id: str) -> list[RepairRecord]:
+    def list_repairs(self, caller: VerifiedPrincipal | None, event_id: str) -> list[RepairRecord]:
         owner_sub = _subject(caller)
         self._owned_event(event_id, owner_sub)
         try:
@@ -458,7 +563,7 @@ class CloudApplicationService:
             raise RepositoryFailureError("The repair repository returned mismatched records.")
         return repairs
 
-    def get_job(self, caller: CallerIdentity | None, event_id: str, job_id: str) -> JobRecord:
+    def get_job(self, caller: VerifiedPrincipal | None, event_id: str, job_id: str) -> JobRecord:
         owner_sub = _subject(caller)
         self._owned_event(event_id, owner_sub)
         try:
@@ -471,8 +576,40 @@ class CloudApplicationService:
             raise EventNotFoundError("The requested resource was not found.")
         return job
 
+    def get_job_by_id(self, caller: VerifiedPrincipal | None, job_id: str) -> JobRecord:
+        """Resolve a job only through the verified owner's event relationship."""
+        owner_sub = _subject(caller)
+        try:
+            job = self._jobs.get_job_by_owner(owner_sub, job_id)
+        except RepositoryError as error:
+            raise _with_diagnostic(
+                RepositoryFailureError("The job could not be loaded."), error
+            ) from None
+        if job is None or job.owner_sub != owner_sub:
+            raise EventNotFoundError("The requested resource was not found.")
+        self._owned_event(job.event_id, owner_sub)
+        return job
+
+    def get_job_result(
+        self, caller: VerifiedPrincipal | None, event_id: str, job_id: str
+    ) -> JsonObject | None:
+        owner_sub = _subject(caller)
+        self._owned_event(event_id, owner_sub)
+        job = self.get_job(caller, event_id, job_id)
+        if job.result_id is None:
+            return None
+        try:
+            result = self._jobs.get_job_result(event_id, job_id)
+        except RepositoryError as error:
+            raise _with_diagnostic(
+                RepositoryFailureError("The job result could not be loaded."), error
+            ) from None
+        if result is None:
+            raise EventNotFoundError("The requested resource was not found.")
+        return result
+
     def get_job_input(
-        self, caller: CallerIdentity | None, event_id: str, job_id: str
+        self, caller: VerifiedPrincipal | None, event_id: str, job_id: str
     ) -> JobInputRecord:
         """Return the original owner-authorized immutable request for a worker."""
         owner_sub = _subject(caller)
@@ -501,7 +638,7 @@ class CloudApplicationService:
         return job_input
 
     def accept_plan(
-        self, caller: CallerIdentity | None, event_id: str, plan_id: str, expected_revision: int
+        self, caller: VerifiedPrincipal | None, event_id: str, plan_id: str, expected_revision: int
     ) -> PlanRecord:
         owner_sub = _subject(caller)
         event = self._owned_event(event_id, owner_sub)
@@ -541,7 +678,11 @@ class CloudApplicationService:
             ) from None
 
     def accept_repair(
-        self, caller: CallerIdentity | None, event_id: str, repair_id: str, expected_revision: int
+        self,
+        caller: VerifiedPrincipal | None,
+        event_id: str,
+        repair_id: str,
+        expected_revision: int,
     ) -> RepairRecord:
         owner_sub = _subject(caller)
         event = self._owned_event(event_id, owner_sub)
@@ -600,7 +741,7 @@ class CloudApplicationService:
             ) from None
 
     def reject_repair(
-        self, caller: CallerIdentity | None, event_id: str, repair_id: str
+        self, caller: VerifiedPrincipal | None, event_id: str, repair_id: str
     ) -> RepairRecord:
         owner_sub = _subject(caller)
         self._owned_event(event_id, owner_sub)
@@ -629,7 +770,7 @@ class CloudApplicationService:
 
     def create_solve_job(
         self,
-        caller: CallerIdentity | None,
+        caller: VerifiedPrincipal | None,
         event_id: str,
         expected_revision: int,
         idempotency_key: str,
@@ -647,7 +788,7 @@ class CloudApplicationService:
 
     def create_repair_job(
         self,
-        caller: CallerIdentity | None,
+        caller: VerifiedPrincipal | None,
         event_id: str,
         expected_revision: int,
         idempotency_key: str,
@@ -752,8 +893,7 @@ class CloudApplicationService:
                 or not job.input_id
                 or isinstance(job.created_at, bool)
                 or not isinstance(job.created_at, int)
-                or job.execution_deadline_at
-                != job.created_at + MAX_JOB_EXECUTION_DURATION_SECONDS
+                or job.execution_deadline_at != job.created_at + MAX_JOB_EXECUTION_DURATION_SECONDS
                 or job.request_hash != request_hash
             ):
                 raise RepositoryError("Job adapter returned a mismatched record.")
@@ -778,8 +918,8 @@ class CloudApplicationService:
             ) from None
 
 
-def _subject(caller: CallerIdentity | None) -> str:
-    if not isinstance(caller, CallerIdentity) or not isinstance(caller.subject, str):
+def _subject(caller: VerifiedPrincipal | None) -> str:
+    if not isinstance(caller, VerifiedPrincipal) or not isinstance(caller.subject, str):
         raise UnauthenticatedError("An authenticated caller is required.")
     subject = caller.subject
     if not subject.strip() or not _IDENTITY_PATTERN.fullmatch(subject):

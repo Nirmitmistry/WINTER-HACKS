@@ -25,8 +25,15 @@ docker buildx build \
 
 image_size_bytes="$(docker image inspect --format='{{.Size}}' "${image_name}")"
 image_size_mib="$((image_size_bytes / 1024 / 1024))"
+image_platform="$(docker image inspect --format='{{.Os}}/{{.Architecture}}' "${image_name}")"
+if [[ "${image_platform}" != "${target_platform}" ]]; then
+  echo "Built image architecture mismatch: expected ${target_platform}, got ${image_platform}" >&2
+  exit 1
+fi
+runtime_info="$(docker run --rm --platform "${target_platform}" --entrypoint python "${image_name}" -c 'import platform, ortools; print(f"Python {platform.python_version()} {platform.machine()} OR-Tools {ortools.__version__}")')"
 
 printf 'Built image: %s\n' "${image_name}"
 printf 'Build architecture: %s\n' "${target_platform}"
+printf 'Runtime: %s\n' "${runtime_info}"
 printf 'Image size (uncompressed): %s bytes (%s MiB)\n' \
   "${image_size_bytes}" "${image_size_mib}"
